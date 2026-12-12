@@ -71,7 +71,7 @@ Export reads retained WAV clips, normalizes the narration, and encodes once. A m
 
 ## Other input
 
-EPUB ingestion follows the OPF spine, validates ZIP paths and preserves structured prose, figures and tables. JATS XML has the strongest extraction fidelity. A PDF without matching structured XML is retained as a visual source but intentionally fails with an explicit diagnostic; generalized academic PDF extraction is not part of this narrow slice.
+EPUB ingestion follows the primary OPF spine, uses EPUB 3 navigation titles where a chapter has no heading, and preserves nested headings, linked notes, captions and structured tables. The studio serves embedded figures from the retained archive. The importer rejects DRM and unsafe ZIP paths, and leaves font obfuscation intact. JATS XML has the strongest extraction fidelity. A PDF without matching structured XML is retained as a visual source but intentionally fails with an explicit diagnostic; generalized academic PDF extraction is not part of this narrow slice.
 
 ## Development
 

@@ -6,11 +6,12 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
+from audiobook.ingestion.epub import read_epub_image
 from audiobook.orchestration.service import ApplicationService, JobPaused
 
 
@@ -225,6 +226,20 @@ def create_app(service: ApplicationService) -> FastAPI:
                     and Path(block.asset.local_path).is_file()
                 ):
                     return FileResponse(block.asset.local_path)
+                if block.asset and block.source.source_format == "epub":
+                    image = read_epub_image(
+                        Path(publication.source_path), block.asset.original_href
+                    )
+                    if image is not None:
+                        data, media_type = image
+                        return Response(
+                            data,
+                            media_type=media_type,
+                            headers={
+                                "Content-Security-Policy": "sandbox; default-src 'none'",
+                                "X-Content-Type-Options": "nosniff",
+                            },
+                        )
                 if block.asset and block.asset.original_href.startswith(
                     "https://journals.plos.org/"
                 ):
