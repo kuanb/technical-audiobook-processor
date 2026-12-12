@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import shutil
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from audiobook.cli import app
+from audiobook.config import AppConfig
+from audiobook.orchestration import ApplicationService
+from audiobook.orchestration.speech import section_render_lock
+from audiobook.providers.contracts import ProviderError, ProviderErrorCode, ProviderUsage
+from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
+from audiobook.providers.mock import MockSpeechProvider
+from audiobook.providers.registry import ProviderConfig
+from audiobook.web import create_app
+
+
+@pytest.fixture
+def section_for_synthesis(jats_path, tmp_path):
+    config = AppConfig(
+        workspace=tmp_path,
+        providers=ProviderConfig(speech="mock"),
+        voice="offline",
+    )
+    service = ApplicationService(config)
+    publication = service.import_publication(jats_path)
+    manuscript, _ = service.prepare(publication.id, "sec008")
+    text = "État du trafic stable. " * 300
+    service.update_entry(publication.id, "sec008", manuscript.entries[0].id, text)
+    return service, publication
+
+
+def _google_config(service, *, limit):
+    providers = replace(
+        service.config.providers,
+        speech="google",
+        allow_paid_providers=True,
+        max_external_cost_usd=limit,
+    )
+    return replace(service.config, providers=providers, voice=DEFAULT_VOICE)
+
+
+def test_cloud_dry_run_and_gate_do_not_call_synthesis(monkeypatch, section_for_synthesis):
+    service, publication = section_for_synthesis
+    render = Mock()
+    monkeypatch.setattr(GoogleCloudSpeechProvider, "synthesize", render)
+    cloud = ApplicationService(_google_config(service, limit=0.01))
+    before = service.store.list_jobs()
+
+    args = [
+        "synthesize",
+        publication.id,
+        "--workspace",
+        str(service.config.workspace),
+        "--provider",
+        "google",
+        "--dry-run",
+    ]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "Dry run" in result.output
+    assert "Estimated list-price cost" in result.output
+
+    with pytest.raises(ProviderError, match="explicitly approve"):
+        cloud.synthesize(publication.id, "sec008")
+    with pytest.raises(ProviderError, match="exceeds configured limit"):
+        cloud.synthesize(publication.id, "sec008", live=True)
+
+    assert service.store.list_jobs() == before
+    assert not (service.publication_directory(publication.id) / "exports").exists()
+    render.assert_not_called()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for audio assembly")
+def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_for_synthesis):
+    service, publication = section_for_synthesis
+    local_audio, _ = service.synthesize(publication.id, "sec008")
+    local_contents = local_audio.read_bytes()
+    cloud = ApplicationService(_google_config(service, limit=1.0))
+    calls = []
+
+    def mock_cloud(self, request):
+        calls.append(request)
+        if len(calls) == 2:
+            raise ProviderError(
+                "Simulated timeout", code=ProviderErrorCode.TRANSIENT, provider_id="google"
+            )
+        clip = MockSpeechProvider().synthesize(request)
+        return clip.model_copy(
+            update={"usage": ProviderUsage(input_units=len(request.text), cost_usd=None)}
+        )
+
+    monkeypatch.setattr(GoogleCloudSpeechProvider, "synthesize", mock_cloud)
+    plan = cloud.plan_synthesis(publication.id, "sec008")
+    assert len(plan.clips) >= 2
+    assert all(len(clip.request.text.encode("utf-8")) <= 5_000 for clip in plan.clips)
+    assert plan.characters_to_synthesize == sum(len(clip.request.text) for clip in plan.clips)
+    assert plan.estimated_cost_usd == pytest.approx(plan.characters_to_synthesize * 0.00003)
+
+    section_dir = service.publication_directory(publication.id) / "sections" / "sec008"
+    with (
+        section_render_lock(section_dir),
+        pytest.raises(ValueError, match="already being rendered"),
+    ):
+        cloud.synthesize(publication.id, "sec008", live=True)
+    assert not calls
+
+    with pytest.raises(ProviderError, match="Simulated timeout"):
+        cloud.synthesize(publication.id, "sec008", live=True)
+    failed = cloud.store.list_jobs()[0]
+    assert failed["status"] == "failed"
+    assert failed["actual_cost_usd"] is None
+    with pytest.raises(ValueError, match="original provider"):
+        service.retry_job(failed["id"])
+
+    resumed_plan = cloud.plan_synthesis(publication.id, "sec008")
+    assert sum(clip.cached for clip in resumed_plan.clips) == 1
+    assert resumed_plan.estimated_cost_usd < plan.estimated_cost_usd
+    cloud_audio, job_id = cloud.synthesize(publication.id, "sec008", live=True)
+    assert len(calls) == len(plan.clips) + 1
+    assert sum(request.request_id == calls[0].request_id for request in calls) == 1
+    assert cloud_audio.is_file() and cloud_audio != local_audio
+    assert local_audio.read_bytes() == local_contents
+    assert cloud.store.get_job(job_id)["estimated_cost_usd"] == resumed_plan.estimated_cost_usd
+    assert cloud.plan_synthesis(publication.id, "sec008").estimated_cost_usd == 0
+
+    client = TestClient(create_app(service))
+    section_url = f"/publications/{publication.id}/sections/sec008"
+    page = client.get(f"/?publication_id={publication.id}&section_id=sec008")
+    assert DEFAULT_VOICE in page.text
+    assert "Actual from cloud billing" in page.text
+    assert client.get(f"{section_url}/audio").content == local_contents
+    assert client.get(f"{section_url}/audio?render={job_id}").content == cloud_audio.read_bytes()
+    assert client.get(f"{section_url}/guide?render={job_id}").status_code == 200
+    assert client.get(f"{section_url}/audio?render={failed['id']}").status_code == 404

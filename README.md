@@ -29,7 +29,31 @@ audiobook prepare journal.pone.0362515 --section sec008
 audiobook synthesize journal.pone.0362515 --section sec008
 ```
 
-`prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The default provider configuration has a hard external-cost ceiling of $0. Mock and macOS speech providers are local; no OpenAI or Google request can be made by this version.
+`prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The studio and section synthesis use local providers with a default external-cost ceiling of $0.
+
+## Google Cloud voice preview
+
+Estimate the cost of voicing one saved manuscript entry with Chirp 3 HD. This command runs locally and works without Google credentials or the optional SDK.
+
+```bash
+audiobook preview-voice journal.pone.0362515 --section sec008 --entry 1
+```
+
+To request a paid preview, install `.[google]`, configure Google Cloud Application Default Credentials for a billed project with the Text-to-Speech API enabled, and pass both `--live` and a positive `--max-cost-usd` that covers the estimate. Use `--voice`, `--locale`, and `--rate` to choose the voice and pace. One request sends the selected entry to Google and stores a WAV under `workspace/voice-previews/`.
+
+The estimate uses the [published Chirp 3 HD list price](https://cloud.google.com/text-to-speech/pricing). Google Cloud billing supplies the actual cost. Check usage before retrying a request that timed out.
+
+## Section narration with Google Cloud
+
+Start from a prepared and reviewed manuscript. Estimate the uncached clips using the same settings you plan to render.
+
+```bash
+audiobook synthesize journal.pone.0362515 --section sec008 --provider google --dry-run
+```
+
+For a paid section render, set `GOOGLE_CLOUD_QUOTA_PROJECT` to the approved Google Cloud project and add `--live --max-cost-usd <approved-limit>`. The CLI defaults Google Cloud to a dry run until you explicitly request live synthesis. Add `--voice`, `--locale`, or `--rate` as needed.
+
+The renderer checks the estimated cost of all missing clips before the first request. The limit applies per invocation and uses Google’s published list price. Successful clips are reused when you rerun with the same settings. After a failed request, check Cloud Billing before approving another run. Google Cloud audio appears alongside the local recording in the section workspace.
 
 ## Other input
 

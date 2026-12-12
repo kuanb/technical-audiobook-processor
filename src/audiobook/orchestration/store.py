@@ -72,6 +72,16 @@ class StateStore:
                 );
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {column["name"] for column in connection.execute("PRAGMA table_info(jobs)")}
+            if "provider_id" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN provider_id TEXT")
+            if "voice_name" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN voice_name TEXT")
+            if "actual_cost_known" not in columns:
+                connection.execute(
+                    "ALTER TABLE jobs ADD COLUMN actual_cost_known INTEGER NOT NULL DEFAULT 1"
+                )
 
     def save_publication(self, publication: Publication, ir_path: Path) -> None:
         with self.connect() as connection:
@@ -125,15 +135,36 @@ class StateStore:
         record = self.get_publication_record(publication_id)
         return Publication.from_versioned_json(Path(record["ir_path"]).read_text(encoding="utf-8"))
 
-    def create_job(self, publication_id: str, section_id: str | None, stage: str) -> str:
+    def create_job(
+        self,
+        publication_id: str,
+        section_id: str | None,
+        stage: str,
+        *,
+        provider_id: str | None = None,
+        voice_name: str | None = None,
+    ) -> str:
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         now = _now()
         with self.connect() as connection:
             connection.execute(
                 """INSERT INTO jobs(
-                    id,publication_id,section_id,stage,status,progress,message,created_at,updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?)""",
-                (job_id, publication_id, section_id, stage, "queued", 0, "Queued", now, now),
+                    id,publication_id,section_id,stage,status,progress,message,created_at,
+                    updated_at,provider_id,voice_name
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    job_id,
+                    publication_id,
+                    section_id,
+                    stage,
+                    "queued",
+                    0,
+                    "Queued",
+                    now,
+                    now,
+                    provider_id,
+                    voice_name,
+                ),
             )
         return job_id
 
@@ -144,6 +175,7 @@ class StateStore:
             "message",
             "estimated_cost_usd",
             "actual_cost_usd",
+            "actual_cost_known",
             "output_path",
             "error",
             "paused",
@@ -164,14 +196,35 @@ class StateStore:
             row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown job: {job_id}")
-        return dict(row)
+        job = dict(row)
+        if not job["actual_cost_known"]:
+            job["actual_cost_usd"] = None
+        return job
 
     def list_jobs(self, limit: int = 30) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)
             ).fetchall()
-        return [dict(row) for row in rows]
+        jobs = [dict(row) for row in rows]
+        for job in jobs:
+            if not job["actual_cost_known"]:
+                job["actual_cost_usd"] = None
+        return jobs
+
+    def list_completed_speech_jobs(self, publication_id: str, section_id: str) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT id, provider_id, voice_name, output_path FROM jobs
+                WHERE publication_id = ? AND section_id = ?
+                  AND stage = 'speech' AND status = 'completed' AND output_path IS NOT NULL
+                ORDER BY updated_at DESC""",
+                (publication_id, section_id),
+            ).fetchall()
+        by_path = {}
+        for row in rows:
+            by_path.setdefault(row["output_path"], dict(row))
+        return list(by_path.values())
 
     def add_activity(self, publication_id: str | None, level: str, message: str) -> None:
         with self.connect() as connection:

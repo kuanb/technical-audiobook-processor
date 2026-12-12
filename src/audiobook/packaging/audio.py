@@ -26,6 +26,7 @@ def assemble_mp3(
         raise AudioPackagingError("FFmpeg is not installed")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     concat_file = output_path.with_suffix(".concat.txt")
+    temporary_output = output_path.with_suffix(".tmp.mp3")
     concat_file.write_text(
         "".join(
             f"file '{str(path.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
@@ -53,13 +54,15 @@ def assemble_mp3(
         f"title={title}",
         "-metadata",
         f"artist={author}",
-        str(output_path),
+        str(temporary_output),
     ]
     try:
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
+        temporary_output.replace(output_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         detail = getattr(exc, "stderr", None) or str(exc)
         raise AudioPackagingError(f"FFmpeg assembly failed: {detail}") from exc
     finally:
         concat_file.unlink(missing_ok=True)
+        temporary_output.unlink(missing_ok=True)
     return output_path
