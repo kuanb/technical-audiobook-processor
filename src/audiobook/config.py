@@ -20,11 +20,13 @@ class AppConfig:
     voice: str = "Samantha"
     locale: str = "en-US"
     speaking_rate: float = 1.0
+    workspace_budget_usd: float | None = None
 
     @classmethod
     def from_env(cls, workspace: Path | None = None) -> AppConfig:
         root = workspace or Path(os.getenv("AUDIOBOOK_WORKSPACE", "workspace"))
         speech = os.getenv("AUDIOBOOK_SPEECH_PROVIDER", "macos")
+        budget = os.getenv("AUDIOBOOK_WORKSPACE_BUDGET_USD")
         return cls(
             workspace=root.resolve(),
             providers=ProviderConfig(
@@ -37,4 +39,5 @@ class AppConfig:
             voice=os.getenv("AUDIOBOOK_VOICE", DEFAULT_VOICE if speech == "google" else "Samantha"),
             locale=os.getenv("AUDIOBOOK_SPEECH_LOCALE", "en-US"),
             speaking_rate=float(os.getenv("AUDIOBOOK_SPEAKING_RATE", "1")),
+            workspace_budget_usd=float(budget) if budget is not None else None,
         )

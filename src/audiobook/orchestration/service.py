@@ -24,6 +24,7 @@ from audiobook.orchestration.speech import (
     section_render_lock,
     valid_wav,
 )
+from audiobook.orchestration.spending import SpeechBudget, SpeechReservation
 from audiobook.orchestration.store import StateStore
 from audiobook.packaging import assemble_mp3, build_reference_guide
 from audiobook.providers.contracts import ProviderError, ProviderErrorCode
@@ -46,6 +47,7 @@ class ApplicationService:
         self.config = config
         self.config.workspace.mkdir(parents=True, exist_ok=True)
         self.store = StateStore(self.config.workspace / "state.sqlite3")
+        self.speech_budget = SpeechBudget(self.store, config.workspace_budget_usd)
         self.providers = ProviderRegistry.from_config(config.providers)
 
     def publication_directory(self, publication_id: str) -> Path:
@@ -235,10 +237,27 @@ class ApplicationService:
                 manuscript, _ = self.prepare(publication.id, section.id)
             plan = self._speech_plan(manuscript)
             self._check_budget(plan.estimated_cost_usd)
+            if not capabilities.local:
+                estimates = {
+                    clip.request.request_id: clip.estimated_cost_usd
+                    for clip in plan.clips
+                    if not clip.cached
+                }
+                if estimates:
+                    with self.speech_budget.reserve(
+                        capabilities.provider_id,
+                        estimates,
+                        self.config.providers.max_external_cost_usd,
+                    ) as reservation:
+                        return self._render_speech(publication, manuscript, plan, reservation)
             return self._render_speech(publication, manuscript, plan)
 
     def _render_speech(
-        self, publication: Publication, manuscript: NarrationManuscript, plan: SectionSpeechPlan
+        self,
+        publication: Publication,
+        manuscript: NarrationManuscript,
+        plan: SectionSpeechPlan,
+        reservation: SpeechReservation | None = None,
     ) -> tuple[Path, str]:
         speech = self.providers.speech
         capabilities = speech.capabilities
@@ -276,9 +295,11 @@ class ApplicationService:
                             "A cached clip changed during rendering. Run a new estimate."
                         )
                 else:
-                    if not capabilities.local:
+                    if reservation is not None:
                         self.store.update_job(job_id, actual_cost_known=0)
-                    result = speech.synthesize(clip.request)
+                        result = reservation.synthesize(speech, clip.request)
+                    else:
+                        result = speech.synthesize(clip.request)
                     if result.audio_path != clip_path or not valid_wav(clip_path):
                         raise ValueError("The speech provider did not produce a valid WAV clip")
                     cost = result.usage.cost_usd
