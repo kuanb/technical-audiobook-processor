@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +12,7 @@ from uuid import uuid4
 import typer
 
 from audiobook.config import AppConfig
+from audiobook.domain.models import ParagraphBlock
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
 from audiobook.orchestration.spending import MICROS_PER_USD
@@ -59,23 +61,64 @@ def import_document(
 @app.command()
 def inspect(
     publication_id: str,
-    as_json: Annotated[bool, typer.Option("--json", help="Print full versioned IR")] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the publication or selected section as JSON")
+    ] = False,
+    section: Annotated[
+        str | None, typer.Option(help="Inspect one section and its saved manuscript")
+    ] = None,
     workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
 ) -> None:
     """Inspect a persisted publication and its structured blocks."""
-    publication = _service(workspace).load_publication(publication_id)
+    service = _service(workspace)
+    try:
+        publication = service.load_publication(publication_id)
+        selected = publication.section(section) if section else None
+    except KeyError as exc:
+        typer.echo(str(exc.args[0]), err=True)
+        raise typer.Exit(1) from exc
     if as_json:
-        typer.echo(publication.to_versioned_json())
+        typer.echo(
+            selected.model_dump_json(indent=2) if selected else publication.to_versioned_json()
+        )
         return
     typer.echo(publication.metadata.title)
     typer.echo(", ".join(publication.metadata.authors))
-    for section in publication.sections:
-        counts: dict[str, int] = {}
-        for block in section.blocks:
-            counts[block.kind] = counts.get(block.kind, 0) + 1
-        typer.echo(f"{section.id}  {section.title}  {json.dumps(counts, sort_keys=True)}")
+    for item in (selected,) if selected else publication.sections:
+        counts = Counter(block.kind for block in item.blocks)
+        words = sum(
+            len(block.text.split()) for block in item.blocks if isinstance(block, ParagraphBlock)
+        )
+        typer.echo(
+            f"{item.id}  {item.title}  {words} prose words  {json.dumps(counts, sort_keys=True)}"
+        )
     for diagnostic in publication.diagnostics:
-        typer.echo(f"[{diagnostic.severity}] {diagnostic.code}: {diagnostic.message}")
+        if (
+            selected is None
+            or diagnostic.source is None
+            or diagnostic.source.section_id == selected.id
+        ):
+            typer.echo(f"[{diagnostic.severity}] {diagnostic.code}: {diagnostic.message}")
+    if selected is None:
+        return
+    manuscript = service.load_manuscript(publication.id, selected.id)
+    if manuscript is None:
+        typer.echo("No saved manuscript. Run audiobook prepare for this section.")
+        return
+    typer.echo(
+        f"\nSaved manuscript {service.manuscript_path(publication.id, selected.id).with_suffix('.txt')}"
+    )
+    typer.echo(manuscript.text)
+    try:
+        plan = service.plan_synthesis(publication.id, selected.id)
+    except (ProviderError, ValueError) as exc:
+        typer.echo(f"Speech estimate unavailable. {exc}", err=True)
+        return
+    provider = service.providers.speech.capabilities.provider_id
+    typer.echo(
+        f"\n{provider} · {plan.characters_to_synthesize} uncached characters · "
+        f"estimated list-price cost ${plan.estimated_cost_usd:.5f} USD"
+    )
 
 
 @app.command()

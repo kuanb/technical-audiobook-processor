@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
+from audiobook.cli import app
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.providers.registry import ProviderConfig
@@ -91,6 +94,30 @@ def test_import_preserves_originals_and_reuses_identical_source(jats_path, tmp_p
         service.import_publication(duplicate)
     assert service.load_publication(original.id) == with_new_reference
     assert Path(original.source_path).read_bytes() == jats_path.read_bytes()
+
+
+def test_inspect_section_reports_saved_text_references_and_estimate(
+    jats_path, tmp_path, monkeypatch
+):
+    config = config_for(tmp_path / "workspace")
+    jats_path.write_text(
+        jats_path.read_text().replace('rid="pone.0362515.g003"', 'rid="figure-absent"')
+    )
+    service = ApplicationService(config)
+    publication = service.import_publication(jats_path)
+    manuscript, _ = service.prepare(publication.id, "sec008")
+    monkeypatch.setenv("AUDIOBOOK_SPEECH_PROVIDER", "google")
+    runner = CliRunner()
+    args = ["inspect", publication.id, "--section", "sec008", "--workspace", str(config.workspace)]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "prose words" in result.output
+    assert "unresolved-cross-reference" in result.output and "figure-absent" in result.output
+    assert manuscript.entries[0].text in result.output
+    assert "estimated list-price cost $0." in result.output
+    assert not [job for job in service.store.list_jobs() if job["stage"] == "speech"]
+    exported = runner.invoke(app, [*args, "--json"])
+    assert json.loads(exported.stdout)["id"] == "sec008"
 
 
 def test_web_ui_displays_persisted_section_and_real_jobs(jats_path, tmp_path):
