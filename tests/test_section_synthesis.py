@@ -204,3 +204,56 @@ def test_reservations_recover_and_recheck_provider_reported_cost(
         "estimated": 0,
         "reconciled": 1,
     }
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for audio assembly")
+def test_studio_resume_restores_paused_job_and_reuses_audio(monkeypatch, section_for_synthesis):
+    service, publication = section_for_synthesis
+    section_id = "sec008"
+    plan = service.plan_synthesis(publication.id, section_id)
+    assert len(plan.clips) >= 2
+    original_synthesize = MockSpeechProvider.synthesize
+    rendered = []
+
+    def pause_after_first_clip(self, request):
+        result = original_synthesize(self, request)
+        rendered.append(request.request_id)
+        if len(rendered) == 1:
+            job = next(job for job in service.store.list_jobs() if job["status"] == "running")
+            service.pause_speech_job(job["id"])
+        return result
+
+    monkeypatch.setattr(MockSpeechProvider, "synthesize", pause_after_first_clip)
+    section_url = f"/publications/{publication.id}/sections/{section_id}"
+    with TestClient(create_app(service)) as client:
+        assert client.post(f"{section_url}/synthesize").status_code == 200
+    paused = service.store.list_jobs()[0]
+    assert paused["status"] == "paused"
+    assert paused["paused"]
+    assert len(rendered) == 1
+
+    restarted = ApplicationService(service.config)
+    with TestClient(create_app(restarted)) as client:
+        assert client.post(f"/jobs/{paused['id']}/resume").status_code == 200
+        audio = client.get(f"{section_url}/audio", headers={"Range": "bytes=0-127"})
+        assert audio.status_code == 206 and len(audio.content) == 128
+
+    completed = restarted.store.get_job(paused["id"])
+    assert completed["status"] == "completed"
+    assert not completed["paused"]
+    assert rendered == [clip.request.request_id for clip in plan.clips]
+
+
+def test_studio_recovers_interrupted_local_job(section_for_synthesis):
+    service, publication = section_for_synthesis
+    job_id = service.queue_local_speech(publication.id, "sec008")
+    service.store.update_job(job_id, status="running")
+    section_dir = service.publication_directory(publication.id) / "sections" / "sec008"
+    with section_render_lock(section_dir), TestClient(create_app(service)):
+        assert service.store.get_job(job_id)["status"] == "running"
+
+    with TestClient(create_app(service)):
+        job = service.store.get_job(job_id)
+        assert job["status"] == "failed"
+        assert job["message"] == "Speech interrupted"
+        assert "retained speech clips" in job["error"]

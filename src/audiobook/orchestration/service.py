@@ -18,6 +18,7 @@ from audiobook.domain.models import (
     PseudocodeBlock,
     Publication,
     RenderedSection,
+    Section,
     TableBlock,
 )
 from audiobook.editorial import assemble_manuscript
@@ -25,6 +26,7 @@ from audiobook.editorial.manuscript import preserve_manuscript_edits
 from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
 from audiobook.orchestration.speech import (
+    SectionBusy,
     SectionSpeechPlan,
     build_speech_plan,
     section_render_lock,
@@ -281,27 +283,33 @@ class ApplicationService:
         section = publication.section(section_id)
         section_dir = self.publication_directory(publication.id) / "sections" / section.id
         with section_render_lock(section_dir):
-            manuscript = self.load_manuscript(publication.id, section.id)
-            if manuscript is None:
-                if not capabilities.local:
-                    raise ValueError("Prepare and review the manuscript before live synthesis")
-                manuscript, _ = self.prepare(publication.id, section.id)
-            plan = self._speech_plan(manuscript)
-            self._check_budget(plan.estimated_cost_usd)
+            return self._synthesize_section(publication, section)
+
+    def _synthesize_section(
+        self, publication: Publication, section: Section, *, job_id: str | None = None
+    ) -> tuple[Path, str]:
+        capabilities = self.providers.speech.capabilities
+        manuscript = self.load_manuscript(publication.id, section.id)
+        if manuscript is None:
             if not capabilities.local:
-                estimates = {
-                    clip.request.request_id: clip.estimated_cost_usd
-                    for clip in plan.clips
-                    if not clip.cached
-                }
-                if estimates:
-                    with self.speech_budget.reserve(
-                        capabilities.provider_id,
-                        estimates,
-                        self.config.providers.max_external_cost_usd,
-                    ) as reservation:
-                        return self._render_speech(publication, manuscript, plan, reservation)
-            return self._render_speech(publication, manuscript, plan)
+                raise ValueError("Prepare and review the manuscript before live synthesis")
+            manuscript, _ = self.prepare(publication.id, section.id)
+        plan = self._speech_plan(manuscript)
+        self._check_budget(plan.estimated_cost_usd)
+        if not capabilities.local:
+            estimates = {
+                clip.request.request_id: clip.estimated_cost_usd
+                for clip in plan.clips
+                if not clip.cached
+            }
+            if estimates:
+                with self.speech_budget.reserve(
+                    capabilities.provider_id,
+                    estimates,
+                    self.config.providers.max_external_cost_usd,
+                ) as reservation:
+                    return self._render_speech(publication, manuscript, plan, reservation)
+        return self._render_speech(publication, manuscript, plan, job_id=job_id)
 
     def _render_speech(
         self,
@@ -309,10 +317,12 @@ class ApplicationService:
         manuscript: NarrationManuscript,
         plan: SectionSpeechPlan,
         reservation: SpeechReservation | None = None,
+        *,
+        job_id: str | None = None,
     ) -> tuple[Path, str]:
         speech = self.providers.speech
         capabilities = speech.capabilities
-        job_id = self.store.create_job(
+        job_id = job_id or self.store.create_job(
             publication.id,
             manuscript.section_id,
             "speech",
@@ -335,10 +345,7 @@ class ApplicationService:
             actual_cost = 0.0
             actual_cost_known = True
             for index, clip in enumerate(plan.clips, start=1):
-                job = self.store.get_job(job_id)
-                if job["paused"]:
-                    self.store.update_job(job_id, status="paused", message="Paused between chunks")
-                    raise JobPaused(job_id)
+                self._check_job_paused(job_id)
                 clip_path = clip.request.output_path
                 if clip.cached:
                     if not valid_wav(clip_path):
@@ -366,6 +373,7 @@ class ApplicationService:
                     actual_cost_usd=actual_cost,
                     actual_cost_known=int(actual_cost_known),
                 )
+            self._check_job_paused(job_id)
             output_path = plan.export_dir / "audiobook.mp3"
             assemble_mp3(
                 clip_paths,
@@ -390,6 +398,7 @@ class ApplicationService:
                 message="MP3 and visual reference ready",
                 actual_cost_usd=actual_cost,
                 output_path=str(output_path),
+                paused=0,
             )
             self.store.add_activity(
                 publication.id, "success", f"Exported audio for {manuscript.title}"
@@ -398,19 +407,120 @@ class ApplicationService:
         except JobPaused:
             raise
         except Exception as exc:
-            self.store.update_job(job_id, status="failed", error=str(exc), message="Speech failed")
+            self.store.update_job(
+                job_id, status="failed", error=str(exc), message="Speech failed", paused=0
+            )
             self.store.add_activity(publication.id, "error", f"Speech failed: {exc}")
             raise
 
-    def set_job_paused(self, job_id: str, paused: bool) -> None:
-        job = self.store.get_job(job_id)
-        status = "paused" if paused else ("queued" if job["status"] == "paused" else job["status"])
-        self.store.update_job(
-            job_id,
-            paused=int(paused),
-            status=status,
-            message="Paused by user" if paused else "Resume requested",
+    def _check_job_paused(self, job_id: str) -> None:
+        if self.store.get_job(job_id)["paused"]:
+            self.store.update_job(job_id, status="paused", message="Paused between chunks")
+            raise JobPaused(job_id)
+
+    def queue_local_speech(self, publication_id: str, section_id: str) -> str:
+        capabilities = self.providers.speech.capabilities
+        if not capabilities.local:
+            raise ValueError("Use the CLI to estimate and approve paid speech synthesis")
+        publication = self.load_publication(publication_id)
+        section = publication.section(section_id)
+        return self.store.create_job(
+            publication.id,
+            section.id,
+            "speech",
+            provider_id=capabilities.provider_id,
+            voice_name=self.config.voice,
         )
+
+    def run_queued_speech(self, job_id: str) -> None:
+        try:
+            job = self._local_speech_job(job_id)
+            publication = self.load_publication(job["publication_id"])
+            section = publication.section(job["section_id"])
+            section_dir = self.publication_directory(publication.id) / "sections" / section.id
+            with section_render_lock(section_dir, wait=True):
+                started = self.store.update_job(
+                    job_id,
+                    if_status=("queued",),
+                    status="running",
+                    message="Planning speech chunks",
+                    progress=0,
+                )
+                if started:
+                    self._synthesize_section(publication, section, job_id=job_id)
+        except JobPaused:
+            return
+        except Exception as exc:
+            self.store.update_job(
+                job_id,
+                if_status=("queued", "running"),
+                status="failed",
+                error=str(exc),
+                message="Speech failed",
+            )
+
+    def recover_interrupted_speech(self) -> None:
+        capabilities = self.providers.speech.capabilities
+        if not capabilities.local:
+            return
+        for job in self.store.list_unfinished_speech_jobs(capabilities.provider_id):
+            section_dir = (
+                self.publication_directory(job["publication_id"]) / "sections" / job["section_id"]
+            )
+            try:
+                with section_render_lock(section_dir):
+                    self.store.update_job(
+                        job["id"],
+                        if_status=(job["status"],),
+                        status="failed",
+                        paused=0,
+                        message="Speech interrupted",
+                        error="Retry to continue from the retained speech clips.",
+                    )
+            except SectionBusy:
+                continue
+
+    def _local_speech_job(self, job_id: str) -> dict:
+        job = self.store.get_job(job_id)
+        capabilities = self.providers.speech.capabilities
+        if (
+            job["stage"] != "speech"
+            or not capabilities.local
+            or job["provider_id"] not in (None, capabilities.provider_id)
+            or job["voice_name"] not in (None, self.config.voice)
+        ):
+            raise ValueError("Use the original speech provider and voice to continue this job")
+        return job
+
+    def pause_speech_job(self, job_id: str) -> dict:
+        job = self._local_speech_job(job_id)
+        queued = self.store.update_job(
+            job_id, if_status=("queued",), paused=1, status="paused", message="Paused by user"
+        )
+        if not queued:
+            self.store.update_job(
+                job_id, if_status=("running",), paused=1, message="Pausing after the current clip"
+            )
+        return job
+
+    def resume_speech_job(self, job_id: str) -> dict:
+        job = self._local_speech_job(job_id)
+        resumed = self.store.update_job(
+            job_id,
+            if_status=("paused",),
+            paused=0,
+            status="queued",
+            message="Queued to resume",
+        )
+        if not resumed:
+            raise ValueError("Only paused speech jobs can be resumed")
+        return job
+
+    def queue_speech_retry(self, job_id: str) -> str:
+        job = self._local_speech_job(job_id)
+        if job["status"] != "failed":
+            raise ValueError("Only failed speech jobs can be retried")
+        return self.queue_local_speech(job["publication_id"], job["section_id"])
 
     def retry_job(self, job_id: str) -> str:
         job = self.store.get_job(job_id)

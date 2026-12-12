@@ -31,6 +31,8 @@ audiobook synthesize journal.pone.0362515 --section sec008
 
 `prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. Preparing again preserves edits saved in the studio, including changes to the spoken prose and visual descriptions. The original source stays intact when a publication is imported again. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The studio and section synthesis use local providers with a default external-cost ceiling of $0.
 
+The studio queues local speech jobs and shows progress while audio is rendered. Pause takes effect after the current clip. Resume and Retry reuse finished clips, including after a studio restart. Live Google Cloud synthesis requires CLI approval.
+
 ## Google Cloud voice preview
 
 Estimate the cost of voicing one saved manuscript entry with Chirp 3 HD. This command runs locally and works without Google credentials or the optional SDK.
@@ -83,3 +85,7 @@ pytest
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for boundaries and artifact flow and [AGENTS.md](AGENTS.md) for repository invariants. Project work is tracked in [Linear project P-KUA-2](https://linear.app/kuanb/project/technical-audiobook-a303b1b11ff6).
+
+### Fidelity checks
+
+The offline suite checks ordered source paragraphs, identifiers and references in technical JATS and EPUB fixtures. It exercises interchangeable providers, estimates, retry, pause and resume, retained figures and chaptered export after restart. The book test verifies metadata and chapter markers with ffprobe. The PLOS smoke test pairs Section 3.1 with Section 3.2 and retains Figure 3 and Tables 1 and 2 in the guide. Spoken pronunciation and the quality of visual descriptions still require listening and source review.

@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import shutil
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.ingestion.epub import read_epub_image
-from audiobook.orchestration.service import ApplicationService, JobPaused
+from audiobook.orchestration.service import ApplicationService
 
 
 def _verified_render_path(export_dir: Path, output_path: str) -> Path | None:
@@ -26,10 +27,20 @@ def _verified_render_path(export_dir: Path, output_path: str) -> Path | None:
     return None
 
 
+def _studio_redirect(**parameters: str) -> RedirectResponse:
+    return RedirectResponse(f"/?{urlencode(parameters)}", status_code=303)
+
+
 def create_app(service: ApplicationService) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
-    app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        service.recover_interrupted_speech()
+        yield
+
+    app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=package_dir / "static"), name="static")
 
     def export_directory(publication_id: str, section_id: str, render: str | None) -> Path:
@@ -141,7 +152,7 @@ def create_app(service: ApplicationService) -> FastAPI:
                     fetch_assets=fetch_assets,
                 )
         except Exception as exc:
-            return RedirectResponse(f"/?{urlencode({'error': str(exc)})}", status_code=303)
+            return _studio_redirect(error=str(exc))
         return RedirectResponse(f"/?publication_id={publication.id}", status_code=303)
 
     @app.post("/publications/{publication_id}/sections/{section_id}/prepare")
@@ -158,19 +169,15 @@ def create_app(service: ApplicationService) -> FastAPI:
         )
 
     @app.post("/publications/{publication_id}/sections/{section_id}/synthesize")
-    def synthesize(publication_id: str, section_id: str):
+    def synthesize(publication_id: str, section_id: str, background_tasks: BackgroundTasks):
         try:
-            service.synthesize(publication_id, section_id)
-        except JobPaused:
-            pass
+            job_id = service.queue_local_speech(publication_id, section_id)
+            background_tasks.add_task(service.run_queued_speech, job_id)
         except Exception as exc:
-            return RedirectResponse(
-                f"/?publication_id={publication_id}&section_id={section_id}&error={str(exc)}",
-                status_code=303,
+            return _studio_redirect(
+                publication_id=publication_id, section_id=section_id, error=str(exc)
             )
-        return RedirectResponse(
-            f"/?publication_id={publication_id}&section_id={section_id}", status_code=303
-        )
+        return _studio_redirect(publication_id=publication_id, section_id=section_id)
 
     @app.post("/publications/{publication_id}/sections/{section_id}/entries/{entry_id}")
     def update_entry(publication_id: str, section_id: str, entry_id: str, text: str = Form(...)):
@@ -181,21 +188,33 @@ def create_app(service: ApplicationService) -> FastAPI:
 
     @app.post("/jobs/{job_id}/pause")
     def pause(job_id: str):
-        service.set_job_paused(job_id, True)
-        return RedirectResponse("/", status_code=303)
+        try:
+            job = service.pause_speech_job(job_id)
+        except (KeyError, ValueError) as exc:
+            return _studio_redirect(error=str(exc))
+        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
 
     @app.post("/jobs/{job_id}/resume")
-    def resume(job_id: str):
-        service.set_job_paused(job_id, False)
-        return RedirectResponse("/", status_code=303)
+    def resume(job_id: str, background_tasks: BackgroundTasks):
+        try:
+            job = service.resume_speech_job(job_id)
+            background_tasks.add_task(service.run_queued_speech, job_id)
+        except (KeyError, ValueError) as exc:
+            return _studio_redirect(error=str(exc))
+        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
 
     @app.post("/jobs/{job_id}/retry")
-    def retry(job_id: str):
+    def retry(job_id: str, background_tasks: BackgroundTasks):
         try:
-            service.retry_job(job_id)
+            job = service.store.get_job(job_id)
+            if job["stage"] == "speech":
+                new_job_id = service.queue_speech_retry(job_id)
+                background_tasks.add_task(service.run_queued_speech, new_job_id)
+            else:
+                service.retry_job(job_id)
         except Exception as exc:
-            return RedirectResponse(f"/?error={str(exc)}", status_code=303)
-        return RedirectResponse("/", status_code=303)
+            return _studio_redirect(error=str(exc))
+        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
 
     @app.get("/publications/{publication_id}/sections/{section_id}/audio")
     def audio(publication_id: str, section_id: str, render: str | None = None):

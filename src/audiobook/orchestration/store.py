@@ -178,7 +178,9 @@ class StateStore:
             )
         return job_id
 
-    def update_job(self, job_id: str, **changes: object) -> None:
+    def update_job(
+        self, job_id: str, *, if_status: tuple[str, ...] = (), **changes: object
+    ) -> bool:
         allowed = {
             "status",
             "progress",
@@ -195,11 +197,22 @@ class StateStore:
             raise ValueError(f"Invalid job fields: {', '.join(sorted(invalid))}")
         changes["updated_at"] = _now()
         columns = ", ".join(f"{key} = ?" for key in changes)
+        condition = f" AND status IN ({','.join('?' for _ in if_status)})" if if_status else ""
         with self.connect() as connection:
-            connection.execute(
-                f"UPDATE jobs SET {columns} WHERE id = ?",  # noqa: S608 - allowlisted columns
-                (*changes.values(), job_id),
+            updated = connection.execute(
+                f"UPDATE jobs SET {columns} WHERE id = ?{condition}",  # noqa: S608 - allowlisted columns
+                (*changes.values(), job_id, *if_status),
             )
+            return updated.rowcount == 1
+
+    def list_unfinished_speech_jobs(self, provider_id: str) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT * FROM jobs WHERE stage = 'speech' AND section_id IS NOT NULL
+                AND provider_id = ? AND status IN ('queued', 'running')""",
+                (provider_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_job(self, job_id: str) -> dict:
         with self.connect() as connection:
