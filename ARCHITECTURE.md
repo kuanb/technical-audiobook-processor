@@ -59,3 +59,5 @@ Cache identity includes source hashes, provider/model or voice, policy version a
 ## Budget safety
 
 The default maximum external cost is exactly $0. Registry construction rejects unknown or paid providers, and the service records estimated and actual normalized usage. A future paid adapter must require explicit opt-in plus a sufficient configured limit before any request is scheduled.
+
+The Google Cloud adapter is available through the single-entry voice preview command. Cost estimation runs locally, and a live preview requires an explicit per-request budget. The adapter disables automatic Google SDK retries. The section synthesis workflow uses the local provider registry.
