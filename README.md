@@ -55,6 +55,8 @@ For a paid section render, set `GOOGLE_CLOUD_QUOTA_PROJECT` to the approved Goog
 
 The renderer checks the estimated cost of all missing clips before the first request. The limit applies per invocation and uses Google’s published list price. Successful clips are reused when you rerun with the same settings. After a failed request, check Cloud Billing before approving another run. Google Cloud audio appears alongside the local recording in the section workspace.
 
+Set `AUDIOBOOK_WORKSPACE_BUDGET_USD` on all paid invocations to cap cumulative speech estimates in the same workspace. The CLI reserves the estimated cost of missing clips before contacting the provider. One paid run can hold those reservations at a time. A timeout or interrupted request stays on the ledger at its estimated cost until billing can be checked. Clips that were never sent are released. `audiobook spending` shows the total and how many requests have unconfirmed or estimated costs. The ledger starts with requests sent after this feature is installed. The cap covers this workspace's speech requests, while Cloud Billing tracks charges for the whole Google Cloud project.
+
 ## Package a chaptered audiobook
 
 Use the completed speech job ID printed by `synthesize` or shown in `/api/state`. Repeat `--render` once per chapter. The exporter follows the publication's section order.

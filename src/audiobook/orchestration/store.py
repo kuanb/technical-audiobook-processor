@@ -70,6 +70,16 @@ class StateStore:
                     message TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS speech_spending (
+                    batch_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('reserved', 'submitted', 'completed')),
+                    estimate_micros INTEGER NOT NULL,
+                    actual_micros INTEGER,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (batch_id, request_id)
+                );
                 """
             )
             connection.execute("BEGIN IMMEDIATE")

@@ -20,6 +20,7 @@ class PlannedClip:
     chunk: SpeechChunk
     request: SpeechRequest
     cached: bool
+    estimated_cost_usd: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +85,6 @@ def build_speech_plan(
         raise ValueError("This manuscript contains no narration to synthesize")
 
     clips = []
-    estimates = []
     for chunk in chunks:
         path = section_dir / "chunks" / f"{chunk.id}.wav"
         request = SpeechRequest(
@@ -96,13 +96,12 @@ def build_speech_plan(
             speaking_rate=config.speaking_rate,
         )
         cached = valid_wav(path)
-        clips.append(PlannedClip(chunk=chunk, request=request, cached=cached))
-        if not cached:
-            estimates.append(provider.estimate_cost(request).amount)
+        estimate = 0.0 if cached else provider.estimate_cost(request).amount
+        clips.append(PlannedClip(chunk, request, cached, estimate))
 
     return SectionSpeechPlan(
         clips=tuple(clips),
-        estimated_cost_usd=math.fsum(estimates),
+        estimated_cost_usd=math.fsum(clip.estimated_cost_usd for clip in clips),
         characters_to_synthesize=sum(len(clip.request.text) for clip in clips if not clip.cached),
         export_dir=export_dir,
         manifest_path=section_dir / manifest_name,

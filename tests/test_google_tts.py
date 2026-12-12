@@ -11,7 +11,12 @@ from typer.testing import CliRunner
 from audiobook.cli import app
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
-from audiobook.providers.contracts import ProviderError, ProviderErrorCode, SpeechRequest
+from audiobook.providers.contracts import (
+    ProviderError,
+    ProviderErrorCode,
+    ProviderUsage,
+    SpeechRequest,
+)
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
 
 
@@ -103,7 +108,9 @@ def test_cli_dry_run_and_budget_guard_do_not_synthesize(monkeypatch, jats_path, 
     service.prepare(publication.id, "sec008")
     synthesis = MagicMock(
         side_effect=lambda request: SimpleNamespace(
-            audio_path=request.output_path, duration_seconds=0.1
+            audio_path=request.output_path,
+            duration_seconds=0.1,
+            usage=ProviderUsage(cost_usd=None),
         )
     )
     monkeypatch.setattr(GoogleCloudSpeechProvider, "synthesize", synthesis)
@@ -126,3 +133,12 @@ def test_cli_dry_run_and_budget_guard_do_not_synthesize(monkeypatch, jats_path, 
     request = synthesis.call_args.args[0]
     assert request.output_path.parent == config.workspace / "voice-previews"
     assert request.text == service.load_manuscript(publication.id, "sec008").entries[0].text
+    monkeypatch.setenv("AUDIOBOOK_WORKSPACE_BUDGET_USD", str(len(request.text) * 30 / 1_000_000))
+    capped = runner.invoke(app, [*args, "--live", "--max-cost-usd", "0.02"])
+    assert capped.exit_code == 1, capped.output
+    assert "workspace limit" in capped.output
+    synthesis.assert_called_once()
+
+    report = runner.invoke(app, ["spending", "--workspace", str(config.workspace)])
+    assert report.exit_code == 0, report.output
+    assert "1 completed at estimated cost" in report.output

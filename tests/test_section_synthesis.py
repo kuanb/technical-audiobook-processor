@@ -12,7 +12,12 @@ from audiobook.cli import app
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.speech import section_render_lock
-from audiobook.providers.contracts import ProviderError, ProviderErrorCode, ProviderUsage
+from audiobook.providers.contracts import (
+    ProviderError,
+    ProviderErrorCode,
+    ProviderUsage,
+    SpeechRequest,
+)
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
 from audiobook.providers.mock import MockSpeechProvider
 from audiobook.providers.registry import ProviderConfig
@@ -72,6 +77,7 @@ def test_cloud_dry_run_and_gate_do_not_call_synthesis(monkeypatch, section_for_s
 
     assert service.store.list_jobs() == before
     assert not (service.publication_directory(publication.id) / "exports").exists()
+    assert service.speech_budget.summary()["total_micros"] == 0
     render.assert_not_called()
 
 
@@ -120,6 +126,21 @@ def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_
     resumed_plan = cloud.plan_synthesis(publication.id, "sec008")
     assert sum(clip.cached for clip in resumed_plan.clips) == 1
     assert resumed_plan.estimated_cost_usd < plan.estimated_cost_usd
+    failed_spend = cloud.speech_budget.summary()
+    assert failed_spend == {
+        "total_micros": sum(len(request.text) * 30 for request in calls),
+        "reserved": 0,
+        "unconfirmed": 1,
+        "estimated": 1,
+        "reconciled": 0,
+    }
+    capped = ApplicationService(
+        replace(cloud.config, workspace_budget_usd=failed_spend["total_micros"] / 1_000_000)
+    )
+    with pytest.raises(ProviderError, match="workspace limit"):
+        capped.synthesize(publication.id, "sec008", live=True)
+    assert len(calls) == 2
+
     cloud_audio, job_id = cloud.synthesize(publication.id, "sec008", live=True)
     assert len(calls) == len(plan.clips) + 1
     assert sum(request.request_id == calls[0].request_id for request in calls) == 1
@@ -127,6 +148,8 @@ def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_
     assert local_audio.read_bytes() == local_contents
     assert cloud.store.get_job(job_id)["estimated_cost_usd"] == resumed_plan.estimated_cost_usd
     assert cloud.plan_synthesis(publication.id, "sec008").estimated_cost_usd == 0
+    assert cloud.speech_budget.summary()["estimated"] == len(plan.clips)
+    assert cloud.speech_budget.summary()["unconfirmed"] == 1
 
     client = TestClient(create_app(service))
     section_url = f"/publications/{publication.id}/sections/sec008"
@@ -137,3 +160,47 @@ def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_
     assert client.get(f"{section_url}/audio?render={job_id}").content == cloud_audio.read_bytes()
     assert client.get(f"{section_url}/guide?render={job_id}").status_code == 200
     assert client.get(f"{section_url}/audio?render={failed['id']}").status_code == 404
+
+
+def test_reservations_recover_and_recheck_provider_reported_cost(
+    monkeypatch, section_for_synthesis
+):
+    service, _ = section_for_synthesis
+    budget = ApplicationService(replace(service.config, workspace_budget_usd=0.10)).speech_budget
+    provider = GoogleCloudSpeechProvider()
+    plan = {"first": 0.03, "second": 0.03}
+    request = SpeechRequest(
+        request_id="first",
+        text="Example",
+        output_path=service.config.workspace / "test.wav",
+        voice=DEFAULT_VOICE,
+    )
+    fake_result = MockSpeechProvider().synthesize(request)
+    fake_result = fake_result.model_copy(update={"usage": ProviderUsage(cost_usd=0.09)})
+    fake_request = Mock(return_value=fake_result)
+    monkeypatch.setattr(provider, "synthesize", fake_request)
+    with service.store.connect() as connection:
+        connection.execute(
+            """INSERT INTO speech_spending
+            (batch_id, request_id, provider_id, state, estimate_micros)
+            VALUES ('abandoned', 'unsent', 'google', 'reserved', 90000)"""
+        )
+    with budget.reserve("google", plan, 0.15) as reservation:
+        assert budget.summary()["total_micros"] == 60_000
+        assert budget.summary()["reserved"] == 2
+        with (
+            pytest.raises(ValueError, match="Another paid speech run"),
+            budget.reserve("google", {"other": 0.01}, 0.15),
+        ):
+            pytest.fail("The second run acquired the same workspace")
+        reservation.synthesize(provider, request)
+        with pytest.raises(ProviderError, match="workspace limit"):
+            reservation.synthesize(provider, request.model_copy(update={"request_id": "second"}))
+        fake_request.assert_called_once_with(request)
+    assert budget.summary() == {
+        "total_micros": 90_000,
+        "reserved": 0,
+        "unconfirmed": 0,
+        "estimated": 0,
+        "reconciled": 1,
+    }

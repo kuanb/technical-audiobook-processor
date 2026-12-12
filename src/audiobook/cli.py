@@ -13,6 +13,7 @@ import typer
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
+from audiobook.orchestration.spending import MICROS_PER_USD
 from audiobook.packaging.audio import AudioPackagingError
 from audiobook.providers.contracts import ProviderError, SpeechProvider, SpeechRequest
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
@@ -252,12 +253,32 @@ def preview_voice(
                 "Set an explicit positive limit that covers the estimate",
                 param_hint="--max-cost-usd",
             )
-        result = provider.synthesize(request)
-    except ProviderError as exc:
-        typer.echo(f"Voice preview failed ({exc.code}): {exc}", err=True)
+        with service.speech_budget.reserve(
+            provider.capabilities.provider_id, {request.request_id: estimate.amount}, max_cost_usd
+        ) as reservation:
+            result = reservation.synthesize(provider, request)
+    except (ProviderError, ValueError) as exc:
+        typer.echo(f"Voice preview failed: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"Created {result.audio_path} ({result.duration_seconds:.1f}s)")
     typer.echo("Google Cloud billing supplies the actual cost.")
+
+
+@app.command()
+def spending(
+    workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
+) -> None:
+    """Inspect this workspace's recorded paid speech requests."""
+    budget = _service(workspace).speech_budget
+    summary = budget.summary()
+    typer.echo(f"Workspace paid speech total: ${summary['total_micros'] / MICROS_PER_USD:.6f} USD")
+    if budget.workspace_limit is not None:
+        typer.echo(f"Workspace limit: ${budget.workspace_limit / MICROS_PER_USD:.6f} USD")
+    typer.echo(
+        f"{summary['reserved']} reserved, {summary['unconfirmed']} unconfirmed, "
+        f"{summary['estimated']} completed at estimated cost, "
+        f"{summary['reconciled']} completed at reported cost"
+    )
 
 
 @app.command()
