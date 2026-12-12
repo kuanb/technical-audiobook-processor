@@ -84,7 +84,7 @@ def test_epub_spine_navigation_and_cross_chapter_references(tmp_path):
             "OPS/chapters/one.xhtml",
             """<html xmlns:epub="http://www.idpf.org/2007/ops"><body><section><h1>One</h1>
             <p id="intro">Flow is 4 km. See <a href="chapter%20two.xhtml#intro">analysis</a>
-            in <a href="chapter%20two.xhtml">chapter two</a>.</p>
+            in <a href="chapter%20two.xhtml">chapter two</a>, and <a href="missing.xhtml#fig">Figure X</a>.</p>
             <section><h2>Nested methods</h2>
             <p>Velocity is 2 m/s<a epub:type="noteref" href="#note">1</a>.</p>
             <table id="distance"><caption>Distance estimates</caption>
@@ -123,6 +123,11 @@ def test_epub_spine_navigation_and_cross_chapter_references(tmp_path):
     assert table.rows == (("Mean", "5 km"),)
     assert first.blocks[3].references[0].target_id == note.id
     assert note.text == "Measured outside peak hours."
+    unresolved = [
+        item for item in publication.diagnostics if item.code == "unresolved-cross-reference"
+    ]
+    assert len(unresolved) == 1 and "Figure X" in unresolved[0].message
+    assert unresolved[0].source == paragraph.source
 
 
 def test_epub_rejects_drm(tmp_path):

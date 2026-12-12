@@ -422,6 +422,24 @@ def ingest_epub(path: Path) -> Publication:
                     blocks=tuple(blocks),
                 )
             )
+    targets = {*members, *(section.id for section in sections)}
+    targets.update(block.id for section in sections for block in section.blocks)
+    for section in sections:
+        for block in section.blocks:
+            if isinstance(block, ParagraphBlock):
+                for reference in block.references:
+                    if reference.target_id not in targets:
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="warning",
+                                code="unresolved-cross-reference",
+                                message=(
+                                    f"{reference.display_text} points outside the extracted EPUB "
+                                    f"reading order ({reference.target_id})."
+                                ),
+                                source=block.source,
+                            )
+                        )
     return Publication(
         id=_stable("publication", identifier or digest),
         source_sha256=digest,

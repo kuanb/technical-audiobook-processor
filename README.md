@@ -29,6 +29,8 @@ audiobook prepare journal.pone.0362515 --section sec008
 audiobook synthesize journal.pone.0362515 --section sec008
 ```
 
+Add `inspect --section sec008` to see the section's prose word count, extraction diagnostics, saved manuscript and estimate from the configured voice provider. Inspection calculates estimates locally.
+
 `prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. Preparing again preserves edits saved in the studio, including changes to the spoken prose and visual descriptions. The original source stays intact when a publication is imported again. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The studio and section synthesis use local providers with a default external-cost ceiling of $0.
 
 The studio queues local speech jobs and shows progress while audio is rendered. Pause takes effect after the current clip. Resume and Retry reuse finished clips, including after a studio restart. Live Google Cloud synthesis requires CLI approval.
