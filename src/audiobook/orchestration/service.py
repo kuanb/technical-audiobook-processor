@@ -259,7 +259,7 @@ class ApplicationService:
                             voice=self.config.voice,
                         )
                     )
-                    actual_cost += result.usage.cost_usd
+                    actual_cost += result.usage.cost_usd or 0.0
                 self.store.update_job(
                     job_id,
                     progress=(index + 1) / max(1, len(chunks)) * 0.85,

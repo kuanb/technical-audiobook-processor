@@ -15,6 +15,7 @@ class ProviderCapabilities(ContractModel):
     provider_id: str
     models: tuple[str, ...]
     max_input_characters: int | None = None
+    max_input_bytes: int | None = None
     supports_images: bool = False
     supports_ssml: bool = False
     output_formats: tuple[str, ...] = ()
@@ -33,7 +34,7 @@ class ProviderUsage(ContractModel):
     input_units: int = Field(default=0, ge=0)
     output_units: int = Field(default=0, ge=0)
     unit_name: str = "characters"
-    cost_usd: float = Field(default=0, ge=0)
+    cost_usd: float | None = Field(default=0, ge=0)
 
 
 class EditorialRequest(ContractModel):
