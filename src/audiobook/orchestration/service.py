@@ -12,6 +12,7 @@ from audiobook.domain.models import (
     NarrationManuscript,
     PseudocodeBlock,
     Publication,
+    RenderedSection,
     TableBlock,
 )
 from audiobook.editorial import assemble_manuscript
@@ -301,6 +302,15 @@ class ApplicationService:
                 author=", ".join(publication.metadata.authors),
             )
             build_reference_guide(publication, manuscript, plan.export_dir / "reference-guide.html")
+            snapshot = RenderedSection(
+                publication_sha256=publication.source_sha256,
+                manuscript=manuscript,
+                chunks=tuple(clip.chunk for clip in plan.clips),
+            )
+            _write_atomic(
+                plan.manifest_path.parent / "renders" / f"{job_id}.json",
+                snapshot.model_dump_json(indent=2),
+            )
             self.store.update_job(
                 job_id,
                 status="completed",

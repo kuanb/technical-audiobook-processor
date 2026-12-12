@@ -55,6 +55,18 @@ For a paid section render, set `GOOGLE_CLOUD_QUOTA_PROJECT` to the approved Goog
 
 The renderer checks the estimated cost of all missing clips before the first request. The limit applies per invocation and uses Google’s published list price. Successful clips are reused when you rerun with the same settings. After a failed request, check Cloud Billing before approving another run. Google Cloud audio appears alongside the local recording in the section workspace.
 
+## Package a chaptered audiobook
+
+Use the completed speech job ID printed by `synthesize` or shown in `/api/state`. Repeat `--render` once per chapter. The exporter follows the publication's section order.
+
+```bash
+audiobook export journal.pone.0362515 --render <completed-job-id> --partial
+```
+
+Use `--partial` for a selection and `--cover cover.jpg` to supply cover art. The export directory contains an Apple Books–compatible M4B, a JSON chapter timeline, and an offline visual guide. The guide times mark the start of the clip containing each visual description. Keep the three files together to use the guide's playback controls.
+
+Export reads retained WAV clips, normalizes the narration, and encodes once. A missing clip stops the export. It works with completed older jobs when their saved manuscript and chunk plan still match the render.
+
 ## Other input
 
 EPUB ingestion follows the OPF spine, validates ZIP paths and preserves structured prose, figures and tables. JATS XML has the strongest extraction fidelity. A PDF without matching structured XML is retained as a visual source but intentionally fails with an explicit diagnostic; generalized academic PDF extraction is not part of this narrow slice.

@@ -12,6 +12,8 @@ import typer
 
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
+from audiobook.orchestration.book import export_book
+from audiobook.packaging.audio import AudioPackagingError
 from audiobook.providers.contracts import ProviderError, SpeechProvider, SpeechRequest
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
 
@@ -151,6 +153,44 @@ def synthesize(
         typer.echo(f"Synthesis failed: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"Created {output} ({job_id})")
+
+
+@app.command("export")
+def export_audiobook(
+    publication_id: str,
+    render: Annotated[
+        list[str],
+        typer.Option("--render", help="Completed speech job ID. Repeat for each chapter."),
+    ],
+    partial: Annotated[
+        bool, typer.Option(help="Allow a clearly labeled subset of the publication")
+    ] = False,
+    cover: Annotated[
+        Path | None, typer.Option(exists=True, dir_okay=False, help="Optional PNG or JPEG")
+    ] = None,
+    workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
+) -> None:
+    """Package completed speech clips into a chaptered M4B and offline visual guide."""
+    try:
+        service = _service(workspace)
+        publication = service.load_publication(publication_id)
+        result = export_book(
+            store=service.store,
+            publication=publication,
+            directory=service.publication_directory(publication.id),
+            render_ids=render,
+            allow_partial=partial,
+            cover=cover,
+        )
+    except (AudioPackagingError, KeyError, ValueError, OSError) as exc:
+        typer.echo(f"Export failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        f"Created {'partial ' if result.partial else ''}M4B with {result.chapter_count} chapter(s)"
+    )
+    typer.echo(result.audio_path)
+    typer.echo(result.manifest_path)
+    typer.echo(result.guide_path)
 
 
 @app.command("preview-voice")

@@ -13,6 +13,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e '.[dev,google]'
+      - name: Ensure audiobook tools are available
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest

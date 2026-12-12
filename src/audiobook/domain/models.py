@@ -229,3 +229,10 @@ class SpeechChunk(FrozenModel):
     text_sha256: str
     provider: str
     voice: str
+
+
+class RenderedSection(FrozenModel):
+    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    publication_sha256: str
+    manuscript: NarrationManuscript
+    chunks: tuple[SpeechChunk, ...]
