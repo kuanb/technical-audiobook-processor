@@ -43,6 +43,18 @@ To request a paid preview, install `.[google]`, configure Google Cloud Applicati
 
 The estimate uses the [published Chirp 3 HD list price](https://cloud.google.com/text-to-speech/pricing). Google Cloud billing supplies the actual cost. Check usage before retrying a request that timed out.
 
+## Section narration with Google Cloud
+
+Start from a prepared and reviewed manuscript. Estimate the uncached clips using the same settings you plan to render.
+
+```bash
+audiobook synthesize journal.pone.0362515 --section sec008 --provider google --dry-run
+```
+
+For a paid section render, set `GOOGLE_CLOUD_QUOTA_PROJECT` to the approved Google Cloud project and add `--live --max-cost-usd <approved-limit>`. The CLI defaults Google Cloud to a dry run until you explicitly request live synthesis. Add `--voice`, `--locale`, or `--rate` as needed.
+
+The renderer checks the estimated cost of all missing clips before the first request. The limit applies per invocation and uses Google’s published list price. Successful clips are reused when you rerun with the same settings. After a failed request, check Cloud Billing before approving another run. Google Cloud audio appears alongside the local recording in the section workspace.
+
 ## Other input
 
 EPUB ingestion follows the OPF spine, validates ZIP paths and preserves structured prose, figures and tables. JATS XML has the strongest extraction fidelity. A PDF without matching structured XML is retained as a visual source but intentionally fails with an explicit diagnostic; generalized academic PDF extraction is not part of this narrow slice.

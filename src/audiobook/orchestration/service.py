@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import wave
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,10 +17,15 @@ from audiobook.domain.models import (
 from audiobook.editorial import assemble_manuscript
 from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
-from audiobook.narration import plan_chunks
+from audiobook.orchestration.speech import (
+    SectionSpeechPlan,
+    build_speech_plan,
+    section_render_lock,
+    valid_wav,
+)
 from audiobook.orchestration.store import StateStore
 from audiobook.packaging import assemble_mp3, build_reference_guide
-from audiobook.providers.contracts import ProviderError, ProviderErrorCode, SpeechRequest
+from audiobook.providers.contracts import ProviderError, ProviderErrorCode
 from audiobook.providers.registry import ProviderRegistry
 
 
@@ -34,16 +38,6 @@ def _write_atomic(path: Path, content: str) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(content, encoding="utf-8")
     temporary.replace(path)
-
-
-def _valid_wav(path: Path) -> bool:
-    if not path.is_file():
-        return False
-    try:
-        with wave.open(str(path), "rb") as audio:
-            return audio.getnframes() > 0 and audio.getframerate() > 0
-    except (EOFError, wave.Error):
-        return False
 
 
 class ApplicationService:
@@ -200,81 +194,113 @@ class ApplicationService:
         self.store.add_activity(publication_id, "info", f"Saved narration edit for {entry_id}")
         return manuscript
 
-    def synthesize(self, publication_id: str, section_id: str) -> tuple[Path, str]:
-        manuscript = self.load_manuscript(publication_id, section_id)
+    def plan_synthesis(self, publication_id: str, section_id: str) -> SectionSpeechPlan:
+        section = self.load_publication(publication_id).section(section_id)
+        manuscript = self.load_manuscript(publication_id, section.id)
         if manuscript is None:
-            manuscript, _ = self.prepare(publication_id, section_id)
-        job_id = self.store.create_job(publication_id, section_id, "speech")
-        section_dir = self.publication_directory(publication_id) / "sections" / section_id
-        chunks_dir = section_dir / "chunks"
-        export_dir = self.publication_directory(publication_id) / "exports" / section_id
+            raise ValueError("Prepare and review the manuscript before planning synthesis")
+        return self._speech_plan(manuscript)
+
+    def _speech_plan(self, manuscript: NarrationManuscript) -> SectionSpeechPlan:
+        return build_speech_plan(
+            self.publication_directory(manuscript.publication_id),
+            manuscript,
+            self.providers.speech,
+            self.config,
+        )
+
+    def synthesize(
+        self, publication_id: str, section_id: str, *, live: bool = False
+    ) -> tuple[Path, str]:
+        capabilities = self.providers.speech.capabilities
+        if not capabilities.local and (
+            not live
+            or not self.config.providers.allow_paid_providers
+            or self.config.providers.max_external_cost_usd <= 0
+        ):
+            raise ProviderError(
+                "Run a dry run, then explicitly approve live synthesis with a positive cost limit",
+                code=ProviderErrorCode.BUDGET_EXCEEDED,
+                provider_id=capabilities.provider_id,
+            )
+        publication = self.load_publication(publication_id)
+        section = publication.section(section_id)
+        section_dir = self.publication_directory(publication.id) / "sections" / section.id
+        with section_render_lock(section_dir):
+            manuscript = self.load_manuscript(publication.id, section.id)
+            if manuscript is None:
+                if not capabilities.local:
+                    raise ValueError("Prepare and review the manuscript before live synthesis")
+                manuscript, _ = self.prepare(publication.id, section.id)
+            plan = self._speech_plan(manuscript)
+            self._check_budget(plan.estimated_cost_usd)
+            return self._render_speech(publication, manuscript, plan)
+
+    def _render_speech(
+        self, publication: Publication, manuscript: NarrationManuscript, plan: SectionSpeechPlan
+    ) -> tuple[Path, str]:
+        speech = self.providers.speech
+        capabilities = speech.capabilities
+        job_id = self.store.create_job(
+            publication.id,
+            manuscript.section_id,
+            "speech",
+            provider_id=capabilities.provider_id,
+            voice_name=self.config.voice,
+        )
         try:
-            speech = self.providers.speech
-            chunks = plan_chunks(
-                manuscript,
-                provider=speech.capabilities.provider_id,
-                voice=self.config.voice,
-                max_characters=speech.capabilities.max_input_characters or 1_800,
-            )
             _write_atomic(
-                section_dir / "chunks.json",
-                json.dumps([chunk.model_dump(mode="json") for chunk in chunks], indent=2),
+                plan.manifest_path,
+                json.dumps([clip.chunk.model_dump(mode="json") for clip in plan.clips], indent=2),
             )
-            estimates = [
-                speech.estimate_cost(
-                    SpeechRequest(
-                        request_id=chunk.id,
-                        text=chunk.text,
-                        output_path=chunks_dir / f"{chunk.id}.wav",
-                        voice=self.config.voice,
-                    )
-                ).amount
-                for chunk in chunks
-            ]
-            estimate = sum(estimates)
-            self._check_budget(estimate)
             self.store.update_job(
                 job_id,
                 status="running",
                 progress=0,
-                message=f"Rendering {len(chunks)} local speech chunks",
-                estimated_cost_usd=estimate,
+                message=f"Rendering {len(plan.clips)} speech chunks with {capabilities.provider_id}",
+                estimated_cost_usd=plan.estimated_cost_usd,
             )
             clip_paths = []
             actual_cost = 0.0
-            for index, chunk in enumerate(chunks):
+            actual_cost_known = True
+            for index, clip in enumerate(plan.clips, start=1):
                 job = self.store.get_job(job_id)
                 if job["paused"]:
                     self.store.update_job(job_id, status="paused", message="Paused between chunks")
                     raise JobPaused(job_id)
-                output_path = chunks_dir / f"{chunk.id}.wav"
-                clip_paths.append(output_path)
-                if not _valid_wav(output_path):
-                    output_path.unlink(missing_ok=True)
-                    result = speech.synthesize(
-                        SpeechRequest(
-                            request_id=chunk.id,
-                            text=chunk.text,
-                            output_path=output_path,
-                            voice=self.config.voice,
+                clip_path = clip.request.output_path
+                if clip.cached:
+                    if not valid_wav(clip_path):
+                        raise ValueError(
+                            "A cached clip changed during rendering. Run a new estimate."
                         )
-                    )
-                    actual_cost += result.usage.cost_usd or 0.0
+                else:
+                    if not capabilities.local:
+                        self.store.update_job(job_id, actual_cost_known=0)
+                    result = speech.synthesize(clip.request)
+                    if result.audio_path != clip_path or not valid_wav(clip_path):
+                        raise ValueError("The speech provider did not produce a valid WAV clip")
+                    cost = result.usage.cost_usd
+                    if cost is None:
+                        actual_cost_known = False
+                    else:
+                        actual_cost += cost
+                clip_paths.append(clip_path)
                 self.store.update_job(
                     job_id,
-                    progress=(index + 1) / max(1, len(chunks)) * 0.85,
-                    message=f"Rendered chunk {index + 1} of {len(chunks)}",
+                    progress=index / len(plan.clips) * 0.85,
+                    message=f"{'Reused' if clip.cached else 'Rendered'} chunk {index} of {len(plan.clips)}",
                     actual_cost_usd=actual_cost,
+                    actual_cost_known=int(actual_cost_known),
                 )
-            publication = self.load_publication(publication_id)
-            output_path = export_dir / "audiobook.mp3"
+            output_path = plan.export_dir / "audiobook.mp3"
             assemble_mp3(
                 clip_paths,
                 output_path,
                 title=f"{publication.metadata.title} — {manuscript.title}",
                 author=", ".join(publication.metadata.authors),
             )
-            build_reference_guide(publication, manuscript, export_dir / "reference-guide.html")
+            build_reference_guide(publication, manuscript, plan.export_dir / "reference-guide.html")
             self.store.update_job(
                 job_id,
                 status="completed",
@@ -284,14 +310,14 @@ class ApplicationService:
                 output_path=str(output_path),
             )
             self.store.add_activity(
-                publication_id, "success", f"Exported audio for {manuscript.title}"
+                publication.id, "success", f"Exported audio for {manuscript.title}"
             )
             return output_path, job_id
         except JobPaused:
             raise
         except Exception as exc:
             self.store.update_job(job_id, status="failed", error=str(exc), message="Speech failed")
-            self.store.add_activity(publication_id, "error", f"Speech failed: {exc}")
+            self.store.add_activity(publication.id, "error", f"Speech failed: {exc}")
             raise
 
     def set_job_paused(self, job_id: str, paused: bool) -> None:
@@ -309,6 +335,11 @@ class ApplicationService:
         if job["stage"] == "editorial":
             _, new_id = self.prepare(job["publication_id"], job["section_id"])
         else:
+            capabilities = self.providers.speech.capabilities
+            if not capabilities.local or job["provider_id"] not in (None, capabilities.provider_id):
+                raise ValueError(
+                    "Retry from the CLI with the original provider and a new cost estimate"
+                )
             _, new_id = self.synthesize(job["publication_id"], job["section_id"])
         return new_id
 

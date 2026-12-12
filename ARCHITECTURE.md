@@ -58,6 +58,6 @@ Cache identity includes source hashes, provider/model or voice, policy version a
 
 ## Budget safety
 
-The default maximum external cost is exactly $0. Registry construction rejects unknown or paid providers, and the service records estimated and actual normalized usage. A future paid adapter must require explicit opt-in plus a sufficient configured limit before any request is scheduled.
+The default maximum external cost is $0. Registry construction resolves configured providers for planning. The service requires explicit approval and a sufficient positive limit before external synthesis. Jobs record estimated cost and use an unknown actual cost when a provider does not report billing.
 
-The Google Cloud adapter is available through the single-entry voice preview command. Cost estimation runs locally, and a live preview requires an explicit per-request budget. The adapter disables automatic Google SDK retries. The section synthesis workflow uses the local provider registry.
+Google Cloud uses the same speech contract and section renderer as local providers. Both the single-entry preview and the section dry run estimate cost locally. The paid section path plans against the provider’s UTF-8 byte limit and estimates only uncached clips. A section lock prevents concurrent renders of the same section. Successful clips remain reusable after a failed run. The adapter disables automatic SDK retries, and the CLI requires an explicit quota project for a paid section render.

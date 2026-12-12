@@ -105,6 +105,15 @@
             </section>
           {% endif %}
 
+          {% for render in alternate_renders %}
+            <section class="player-card">
+              <span class="play-glyph" aria-hidden="true">▶</span>
+              <div><strong>{{ 'Google Cloud' if render.provider_id == 'google' else render.provider_id }}</strong><small>{{ render.voice_name }}</small></div>
+              <audio controls preload="metadata" aria-label="{{ render.voice_name }} narration" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio?render={{ render.id }}"></audio>
+              <a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide?render={{ render.id }}">Visual guide ↗</a>
+            </section>
+          {% endfor %}
+
           <div class="editor-grid">
             <section class="source-pane">
               <div class="pane-heading"><div><span class="pane-icon">⌘</span><strong>Original elements</strong></div><small>Immutable source</small></div>
@@ -174,7 +183,7 @@
           <article class="job-card" data-job-id="{{ job.id }}" data-status="{{ job.status }}" data-updated="{{ job.updated_at }}">
             <div class="job-top"><span class="job-icon {{ job.status }}">{% if job.status == 'completed' %}✓{% elif job.status == 'failed' %}!{% else %}◷{% endif %}</span><div><strong>{{ job.stage | title }}</strong><small>{{ job.message }}</small></div><b>{{ (job.progress * 100) | int }}%</b></div>
             <div class="progress"><i style="width: {{ job.progress * 100 }}%"></i></div>
-            <div class="job-foot"><span>Est. ${{ '%.4f' | format(job.estimated_cost_usd) }} · Actual ${{ '%.4f' | format(job.actual_cost_usd) }}</span>
+            <div class="job-foot"><span>Est. ${{ '%.4f' | format(job.estimated_cost_usd) }} · {% if job.actual_cost_usd is none %}Actual from cloud billing{% else %}Actual ${{ '%.4f' | format(job.actual_cost_usd) }}{% endif %}</span>
               {% if job.status in ['queued', 'running'] %}<form action="/jobs/{{ job.id }}/pause" method="post"><button>Pause</button></form>{% endif %}
               {% if job.status == 'paused' %}<form action="/jobs/{{ job.id }}/resume" method="post"><button>Resume</button></form>{% endif %}
               {% if job.status == 'failed' %}<form action="/jobs/{{ job.id }}/retry" method="post"><button>Retry</button></form>{% endif %}

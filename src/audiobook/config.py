@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from audiobook.providers.google_tts import DEFAULT_VOICE
 from audiobook.providers.registry import ProviderConfig
 
 
@@ -17,18 +18,23 @@ class AppConfig:
     workspace: Path
     providers: ProviderConfig
     voice: str = "Samantha"
+    locale: str = "en-US"
+    speaking_rate: float = 1.0
 
     @classmethod
     def from_env(cls, workspace: Path | None = None) -> AppConfig:
         root = workspace or Path(os.getenv("AUDIOBOOK_WORKSPACE", "workspace"))
+        speech = os.getenv("AUDIOBOOK_SPEECH_PROVIDER", "macos")
         return cls(
             workspace=root.resolve(),
             providers=ProviderConfig(
                 editorial=os.getenv("AUDIOBOOK_EDITORIAL_PROVIDER", "mock"),
-                speech=os.getenv("AUDIOBOOK_SPEECH_PROVIDER", "macos"),
+                speech=speech,
                 verifier=os.getenv("AUDIOBOOK_VERIFIER_PROVIDER", "mock"),
                 allow_paid_providers=_bool_env("AUDIOBOOK_ALLOW_PAID_PROVIDERS", False),
                 max_external_cost_usd=float(os.getenv("AUDIOBOOK_MAX_EXTERNAL_COST_USD", "0")),
             ),
-            voice=os.getenv("AUDIOBOOK_VOICE", "Samantha"),
+            voice=os.getenv("AUDIOBOOK_VOICE", DEFAULT_VOICE if speech == "google" else "Samantha"),
+            locale=os.getenv("AUDIOBOOK_SPEECH_LOCALE", "en-US"),
+            speaking_rate=float(os.getenv("AUDIOBOOK_SPEAKING_RATE", "1")),
         )

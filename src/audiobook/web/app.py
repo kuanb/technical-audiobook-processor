@@ -12,11 +12,44 @@ from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.orchestration.service import ApplicationService, JobPaused
 
 
+def _verified_render_path(export_dir: Path, output_path: str) -> Path | None:
+    path = Path(output_path).resolve()
+    if (
+        path.is_relative_to(export_dir.resolve())
+        and path.name == "audiobook.mp3"
+        and path.is_file()
+    ):
+        return path
+    return None
+
+
 def create_app(service: ApplicationService) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
     app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs")
     app.mount("/static", StaticFiles(directory=package_dir / "static"), name="static")
+
+    def export_directory(publication_id: str, section_id: str, render: str | None) -> Path:
+        try:
+            publication = service.load_publication(publication_id)
+            section = publication.section(section_id)
+            base = service.publication_directory(publication.id) / "exports" / section.id
+            if render is None:
+                return base
+            job = service.store.get_job(render)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Export not found") from exc
+        if (
+            job["publication_id"] == publication.id
+            and job["section_id"] == section.id
+            and job["stage"] == "speech"
+            and job["status"] == "completed"
+            and job["output_path"]
+        ):
+            path = _verified_render_path(base, job["output_path"])
+            if path is not None:
+                return path.parent
+        raise HTTPException(status_code=404, detail="Export not found")
 
     @app.get("/")
     def index(
@@ -31,6 +64,7 @@ def create_app(service: ApplicationService) -> FastAPI:
         manuscript = None
         audio_ready = False
         guide_ready = False
+        alternate_renders = []
         publications = state["publications"]
         selected_id = publication_id or (publications[0]["id"] if publications else None)
         if selected_id:
@@ -49,6 +83,10 @@ def create_app(service: ApplicationService) -> FastAPI:
                     )
                     audio_ready = (export_dir / "audiobook.mp3").is_file()
                     guide_ready = (export_dir / "reference-guide.html").is_file()
+                    for job in service.store.list_completed_speech_jobs(publication.id, section.id):
+                        path = _verified_render_path(export_dir, job["output_path"])
+                        if path is not None and path.parent != export_dir.resolve():
+                            alternate_renders.append(job)
             except KeyError:
                 publication = None
         return templates.TemplateResponse(
@@ -61,6 +99,7 @@ def create_app(service: ApplicationService) -> FastAPI:
                 "manuscript": manuscript,
                 "audio_ready": audio_ready,
                 "guide_ready": guide_ready,
+                "alternate_renders": alternate_renders,
                 "error": error,
             },
         )
@@ -149,22 +188,15 @@ def create_app(service: ApplicationService) -> FastAPI:
         return RedirectResponse("/", status_code=303)
 
     @app.get("/publications/{publication_id}/sections/{section_id}/audio")
-    def audio(publication_id: str, section_id: str):
-        path = (
-            service.publication_directory(publication_id) / "exports" / section_id / "audiobook.mp3"
-        )
+    def audio(publication_id: str, section_id: str, render: str | None = None):
+        path = export_directory(publication_id, section_id, render) / "audiobook.mp3"
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Audio has not been generated")
         return FileResponse(path, media_type="audio/mpeg", filename=path.name)
 
     @app.get("/publications/{publication_id}/sections/{section_id}/guide")
-    def guide(publication_id: str, section_id: str):
-        path = (
-            service.publication_directory(publication_id)
-            / "exports"
-            / section_id
-            / "reference-guide.html"
-        )
+    def guide(publication_id: str, section_id: str, render: str | None = None):
+        path = export_directory(publication_id, section_id, render) / "reference-guide.html"
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Reference guide has not been generated")
         return FileResponse(path, media_type="text/html")

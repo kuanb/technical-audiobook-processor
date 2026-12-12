@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -83,10 +85,71 @@ def prepare(
 def synthesize(
     publication_id: str,
     section: Annotated[str, typer.Option("--section")] = "sec008",
+    provider: Annotated[str | None, typer.Option(help="Speech provider to use")] = None,
+    voice: Annotated[str | None, typer.Option(help="Voice name for the selected provider")] = None,
+    locale: Annotated[str | None, typer.Option(help="Speech language and region")] = None,
+    rate: Annotated[float | None, typer.Option(min=0.25, max=4.0)] = None,
+    dry_run: Annotated[
+        bool, typer.Option(help="Estimate missing clips without synthesizing")
+    ] = False,
+    live: Annotated[
+        bool, typer.Option(help="Explicitly authorize external speech synthesis")
+    ] = False,
+    max_cost_usd: Annotated[
+        float | None, typer.Option(min=0, help="Maximum estimated external cost for this run")
+    ] = None,
     workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
 ) -> None:
-    """Render cached local chunks and assemble an MP3 with FFmpeg."""
-    output, job_id = _service(workspace).synthesize(publication_id, section)
+    """Plan a section or render it into an MP3."""
+    if dry_run and live:
+        raise typer.BadParameter("Choose either --dry-run or --live")
+    if max_cost_usd is not None and not math.isfinite(max_cost_usd):
+        raise typer.BadParameter("Use a finite cost limit", param_hint="--max-cost-usd")
+    if live and (max_cost_usd is None or max_cost_usd <= 0):
+        raise typer.BadParameter("Live synthesis requires a positive --max-cost-usd")
+
+    try:
+        config = AppConfig.from_env(workspace)
+        provider_name = provider or config.providers.speech
+        configured_voice = config.voice
+        if provider_name != config.providers.speech:
+            configured_voice = DEFAULT_VOICE if provider_name == "google" else "Samantha"
+        config = replace(
+            config,
+            providers=replace(
+                config.providers,
+                speech=provider_name,
+                allow_paid_providers=config.providers.allow_paid_providers or live,
+                max_external_cost_usd=(
+                    max_cost_usd
+                    if max_cost_usd is not None
+                    else config.providers.max_external_cost_usd
+                ),
+            ),
+            voice=voice or configured_voice,
+            locale=locale or config.locale,
+            speaking_rate=rate if rate is not None else config.speaking_rate,
+        )
+        service = ApplicationService(config)
+        capabilities = service.providers.speech.capabilities
+        if dry_run or (not capabilities.local and not live):
+            plan = service.plan_synthesis(publication_id, section)
+            cached = sum(clip.cached for clip in plan.clips)
+            typer.echo(
+                f"{provider_name} · {config.voice} · {config.locale}, {config.speaking_rate:g}×"
+            )
+            typer.echo(
+                f"{len(plan.clips)} chunks ({cached} cached), {plan.characters_to_synthesize} characters to synthesize"
+            )
+            typer.echo(f"Estimated list-price cost: ${plan.estimated_cost_usd:.5f} USD")
+            typer.echo("Dry run. The estimate was calculated locally.")
+            return
+        if provider_name == "google" and not os.getenv("GOOGLE_CLOUD_QUOTA_PROJECT"):
+            raise ValueError("Set GOOGLE_CLOUD_QUOTA_PROJECT to the approved Google Cloud project")
+        output, job_id = service.synthesize(publication_id, section, live=live)
+    except (ProviderError, ValueError, KeyError) as exc:
+        typer.echo(f"Synthesis failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
     typer.echo(f"Created {output} ({job_id})")
 
 
