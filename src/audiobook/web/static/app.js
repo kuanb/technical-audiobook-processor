@@ -61,6 +61,49 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const studioPlayers = [...document.querySelectorAll(".player-card")].map((card) => ({
+  audio: card.querySelector("audio"),
+  speedSelect: card.querySelector("[data-playback-speed]"),
+}));
+
+if (studioPlayers.length) {
+  const preferenceKey = "audiobook.playbackSpeed";
+  const speeds = new Set([...studioPlayers[0].speedSelect.options].map((option) => option.value));
+  let speed = "1";
+  try {
+    const saved = localStorage.getItem(preferenceKey);
+    if (speeds.has(saved)) speed = saved;
+  } catch {
+    // Playback speed still works when the browser blocks storage.
+  }
+
+  function applyPlaybackSpeed(value) {
+    speed = value;
+    const rate = Number(value);
+    for (const { audio, speedSelect } of studioPlayers) {
+      speedSelect.value = value;
+      audio.defaultPlaybackRate = rate;
+      audio.playbackRate = rate;
+    }
+  }
+
+  function changePlaybackSpeed(value) {
+    if (value === speed || !speeds.has(value)) return;
+    applyPlaybackSpeed(value);
+    try {
+      localStorage.setItem(preferenceKey, value);
+    } catch {
+      // The selection applies for the current page.
+    }
+  }
+
+  applyPlaybackSpeed(speed);
+  for (const { audio, speedSelect } of studioPlayers) {
+    speedSelect.addEventListener("change", () => changePlaybackSpeed(speedSelect.value));
+    audio.addEventListener("ratechange", () => changePlaybackSpeed(String(audio.playbackRate)));
+  }
+}
+
 const initialJobSignature = [...document.querySelectorAll("[data-job-id]")]
   .map((element) => `${element.dataset.jobId}:${element.dataset.status}:${element.dataset.updated}`)
   .join("|");

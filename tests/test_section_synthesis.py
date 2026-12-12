@@ -156,6 +156,10 @@ def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_
     page = client.get(f"/?publication_id={publication.id}&section_id=sec008")
     assert DEFAULT_VOICE in page.text
     assert "Actual from cloud billing" in page.text
+    assert page.text.count("data-playback-speed") == 2
+    assert 'aria-label="Local narration playback speed"' in page.text
+    assert f'aria-label="{DEFAULT_VOICE} playback speed"' in page.text
+    assert page.text.count('<option value="1" selected>1×</option>') == 2
     assert client.get(f"{section_url}/audio").content == local_contents
     assert client.get(f"{section_url}/audio?render={job_id}").content == cloud_audio.read_bytes()
     assert client.get(f"{section_url}/guide?render={job_id}").status_code == 200

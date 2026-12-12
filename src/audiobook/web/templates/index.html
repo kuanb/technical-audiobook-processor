@@ -1,3 +1,13 @@
+{% macro playback_speed(recording) -%}
+  <label class="playback-speed">
+    <span>Speed</span>
+    <select data-playback-speed aria-label="{{ recording }} playback speed">
+      {% for speed in [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] %}
+        <option value="{{ speed }}"{% if speed == 1 %} selected{% endif %}>{{ speed }}×</option>
+      {% endfor %}
+    </select>
+  </label>
+{%- endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -101,7 +111,10 @@
               <button class="play-glyph" aria-hidden="true">▶</button>
               <div><strong>{{ section.title }}</strong><small>Locally rendered MP3</small></div>
               <audio controls preload="metadata" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio"></audio>
-              {% if guide_ready %}<a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide">Visual guide ↗</a>{% endif %}
+              <div class="player-actions">
+                {{ playback_speed('Local narration') }}
+                {% if guide_ready %}<a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide">Visual guide ↗</a>{% endif %}
+              </div>
             </section>
           {% endif %}
 
@@ -110,7 +123,10 @@
               <span class="play-glyph" aria-hidden="true">▶</span>
               <div><strong>{{ 'Google Cloud' if render.provider_id == 'google' else render.provider_id }}</strong><small>{{ render.voice_name }}</small></div>
               <audio controls preload="metadata" aria-label="{{ render.voice_name }} narration" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio?render={{ render.id }}"></audio>
-              <a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide?render={{ render.id }}">Visual guide ↗</a>
+              <div class="player-actions">
+                {{ playback_speed(render.voice_name or render.provider_id) }}
+                <a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide?render={{ render.id }}">Visual guide ↗</a>
+              </div>
             </section>
           {% endfor %}
 
