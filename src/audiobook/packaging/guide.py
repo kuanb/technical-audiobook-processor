@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import html
 import mimetypes
-import zipfile
 from pathlib import Path
 
 from audiobook.domain.models import (
@@ -15,6 +14,7 @@ from audiobook.domain.models import (
     RenderedSection,
     TableBlock,
 )
+from audiobook.ingestion.epub import read_epub_image
 from audiobook.packaging.m4b import ChapterTiming
 
 GUIDE_STYLE = """
@@ -38,17 +38,11 @@ def _asset_source(path_value: str | None, fallback: str | None) -> str | None:
 
 
 def _epub_image(publication: Publication, href: str) -> str | None:
-    media_type = mimetypes.guess_type(href)[0]
-    if media_type is None or not media_type.startswith("image/"):
+    image = read_epub_image(Path(publication.source_path), href)
+    if image is None:
         return None
-    try:
-        with zipfile.ZipFile(publication.source_path) as archive:
-            entry = archive.getinfo(href)
-            if entry.file_size > 20 * 1024 * 1024:
-                return None
-            payload = base64.b64encode(archive.read(entry)).decode()
-    except (KeyError, OSError, zipfile.BadZipFile):
-        return None
+    data, media_type = image
+    payload = base64.b64encode(data).decode()
     return f"data:{media_type};base64,{payload}"
 
 

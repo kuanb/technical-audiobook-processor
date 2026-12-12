@@ -8,11 +8,14 @@ import zipfile
 import zlib
 
 import pytest
+from fastapi.testclient import TestClient
 
 from audiobook.config import AppConfig
+from audiobook.domain.models import FigureBlock, ParagraphBlock
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
 from audiobook.providers.registry import ProviderConfig
+from audiobook.web import create_app
 
 pytestmark = pytest.mark.skipif(
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
@@ -78,6 +81,24 @@ def rendered_book(tmp_path):
 
 def test_export_in_publication_order_with_cover_and_offline_cues(rendered_book, tmp_path):
     service, publication, first, second = rendered_book
+    service = ApplicationService(service.config)
+    assert service.load_publication(publication.id) == publication
+    for section in publication.sections:
+        manuscript = service.load_manuscript(publication.id, section.id)
+        source_prose = [block.text for block in section.blocks if isinstance(block, ParagraphBlock)]
+        spoken_prose = [
+            entry.text for entry in manuscript.entries if entry.entry_type == "source_prose"
+        ]
+        assert spoken_prose == source_prose
+    figure = next(
+        block for block in publication.sections[0].blocks if isinstance(block, FigureBlock)
+    )
+    url = f"/publications/{publication.id}/assets/{figure.id}"
+    asset = TestClient(create_app(service)).get(url)
+    assert asset.status_code == 200
+    assert asset.headers["content-type"] == "image/png"
+    assert asset.content == _test_image()
+
     manuscript = service.load_manuscript(publication.id, "first")
     visual = next(entry for entry in manuscript.entries if entry.replacement_id is not None)
     service.update_entry(publication.id, "first", visual.id, "Unrendered later edit.")
