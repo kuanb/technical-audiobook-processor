@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import hashlib
+
+from audiobook.domain.models import (
+    CitationBlock,
+    EditorialReplacement,
+    EquationBlock,
+    FigureBlock,
+    FootnoteBlock,
+    HeadingBlock,
+    ManuscriptEntry,
+    NarrationManuscript,
+    ParagraphBlock,
+    PseudocodeBlock,
+    Publication,
+    TableBlock,
+)
+from audiobook.editorial.manual import POLICY_VERSION, initial_replacement
+from audiobook.providers.contracts import EditorialProvider, EditorialRequest
+
+
+def _entry_id(block_id: str, entry_type: str) -> str:
+    return f"entry-{hashlib.sha256(f'{block_id}:{entry_type}'.encode()).hexdigest()[:16]}"
+
+
+def _provider_replacement(
+    block: FigureBlock | TableBlock | PseudocodeBlock | EquationBlock,
+    provider: EditorialProvider,
+) -> EditorialReplacement:
+    caption = getattr(block, "caption", "") or getattr(block, "text", "")
+    label = getattr(block, "label", None) or block.original_identifier
+    request = EditorialRequest(
+        request_id=f"editorial-{block.id}",
+        source_block_id=block.id,
+        source_label=label,
+        source_text=caption,
+        visual_asset_path=(
+            None
+            if block.asset is None or block.asset.local_path is None
+            else block.asset.local_path
+        ),
+        policy_version=POLICY_VERSION,
+    )
+    result = provider.describe(request)
+    return EditorialReplacement(
+        id=f"{result.provider_id}-{block.id}",
+        source_block_id=block.id,
+        source_label=label,
+        text=result.narration,
+        provenance="provider",
+        author=f"{result.provider_id}:{result.model_id}",
+        policy_version=POLICY_VERSION,
+        evidence=result.evidence,
+        uncertainty=result.uncertainty,
+    )
+
+
+def assemble_manuscript(
+    publication: Publication,
+    section_id: str,
+    provider: EditorialProvider,
+) -> NarrationManuscript:
+    section = publication.section(section_id)
+    entries: list[ManuscriptEntry] = []
+    replacements: list[EditorialReplacement] = []
+    for block in section.blocks:
+        if isinstance(block, HeadingBlock):
+            continue
+        if isinstance(block, ParagraphBlock):
+            entries.append(
+                ManuscriptEntry(
+                    id=_entry_id(block.id, "source"),
+                    entry_type="source_prose",
+                    source_block_id=block.id,
+                    text=block.text,
+                )
+            )
+            continue
+        if isinstance(block, (FigureBlock, TableBlock, PseudocodeBlock, EquationBlock)):
+            replacement = (
+                initial_replacement(block)
+                if isinstance(block, (FigureBlock, TableBlock, PseudocodeBlock))
+                else None
+            ) or _provider_replacement(block, provider)
+            replacements.append(replacement)
+            entries.append(
+                ManuscriptEntry(
+                    id=_entry_id(block.id, "replacement"),
+                    entry_type="editorial_replacement",
+                    source_block_id=block.id,
+                    source_label=replacement.source_label,
+                    replacement_id=replacement.id,
+                    text=replacement.text,
+                )
+            )
+            continue
+        if isinstance(block, FootnoteBlock):
+            entries.append(
+                ManuscriptEntry(
+                    id=_entry_id(block.id, "footnote"),
+                    entry_type="source_prose",
+                    source_block_id=block.id,
+                    source_label=block.label,
+                    text=f"Note. {block.text}",
+                )
+            )
+            continue
+        if isinstance(block, CitationBlock):
+            continue
+    manuscript_id = (
+        "manuscript-"
+        + hashlib.sha256(f"{publication.id}:{section.id}:{POLICY_VERSION}".encode()).hexdigest()[
+            :16
+        ]
+    )
+    return NarrationManuscript(
+        id=manuscript_id,
+        publication_id=publication.id,
+        section_id=section.id,
+        title=section.title,
+        entries=entries,
+        replacements=replacements,
+    )
