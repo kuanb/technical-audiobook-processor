@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from audiobook.config import AppConfig
 from audiobook.domain.models import (
@@ -16,6 +21,7 @@ from audiobook.domain.models import (
     TableBlock,
 )
 from audiobook.editorial import assemble_manuscript
+from audiobook.editorial.manuscript import preserve_manuscript_edits
 from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
 from audiobook.orchestration.speech import (
@@ -42,6 +48,27 @@ def _write_atomic(path: Path, content: str) -> None:
     temporary.replace(path)
 
 
+def _retain_file(source: Path, destination: Path) -> None:
+    if destination.exists():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=destination.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            shutil.copy2(source, temporary)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 class ApplicationService:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -65,21 +92,30 @@ class ApplicationService:
         preliminary = ingest(source, visual_reference=visual_reference)
         publication_dir = self.publication_directory(preliminary.id)
         source_dir = publication_dir / "source"
-        source_dir.mkdir(parents=True, exist_ok=True)
-        retained_source = source_dir / source.name
-        if source.resolve() != retained_source.resolve():
-            shutil.copy2(source, retained_source)
-        retained_visual = None
-        if visual_reference:
-            retained_visual = source_dir / visual_reference.name
-            if visual_reference.resolve() != retained_visual.resolve():
-                shutil.copy2(visual_reference, retained_visual)
-        publication = ingest(retained_source, visual_reference=retained_visual)
-        if fetch_assets:
-            publication = self._materialize_assets(publication, source_dir / "assets")
-        ir_path = publication_dir / "publication.json"
-        _write_atomic(ir_path, publication.to_versioned_json())
-        self.store.save_publication(publication, ir_path)
+        with _file_lock(source_dir / ".import.lock"):
+            try:
+                publication = self.load_publication(preliminary.id)
+            except KeyError:
+                retained_source = source_dir / source.name
+                _retain_file(source, retained_source)
+                publication = ingest(retained_source)
+            if publication.source_sha256 != preliminary.source_sha256:
+                raise ValueError("This publication ID already has a different retained source")
+            _retain_file(source, Path(publication.source_path))
+
+            if visual_reference:
+                with visual_reference.open("rb") as reference:
+                    digest = hashlib.file_digest(reference, "sha256").hexdigest()
+                retained_visual = source_dir / "references" / digest / visual_reference.name
+                _retain_file(visual_reference, retained_visual)
+                publication = publication.model_copy(
+                    update={"visual_reference_path": str(retained_visual)}
+                )
+            if fetch_assets:
+                publication = self._materialize_assets(publication, source_dir / "assets")
+            ir_path = publication_dir / "publication.json"
+            _write_atomic(ir_path, publication.to_versioned_json())
+            self.store.save_publication(publication, ir_path)
         return publication
 
     def _materialize_assets(self, publication: Publication, asset_dir: Path) -> Publication:
@@ -92,7 +128,9 @@ class ApplicationService:
                 if isinstance(block, (FigureBlock, TableBlock, PseudocodeBlock)) and block.asset:
                     try:
                         materialized = cache.get(block.asset.original_href)
-                        if materialized is None:
+                        if block.asset.local_path and Path(block.asset.local_path).is_file():
+                            materialized = block.asset
+                        elif materialized is None:
                             destination = asset_dir / f"{block.original_identifier}.png"
                             materialized = download_plos_asset(block.asset, destination)
                             cache[block.asset.original_href] = materialized
@@ -156,7 +194,13 @@ class ApplicationService:
                     estimates.append(0.0)
             estimate = sum(estimates)
             self._check_budget(estimate)
-            self.save_manuscript(manuscript)
+            with _file_lock(
+                self.manuscript_path(publication.id, manuscript.section_id).with_suffix(".lock")
+            ):
+                saved = self.load_manuscript(publication.id, manuscript.section_id)
+                if saved is not None:
+                    preserve_manuscript_edits(manuscript, saved)
+                self.save_manuscript(manuscript)
             self.store.update_job(
                 job_id,
                 status="completed",
@@ -178,22 +222,29 @@ class ApplicationService:
     def update_entry(
         self, publication_id: str, section_id: str, entry_id: str, text: str
     ) -> NarrationManuscript:
-        manuscript = self.load_manuscript(publication_id, section_id)
-        if manuscript is None:
-            raise KeyError("Manuscript has not been prepared")
-        entry = next((item for item in manuscript.entries if item.id == entry_id), None)
-        if entry is None:
-            raise KeyError(f"Unknown manuscript entry: {entry_id}")
-        entry.text = text.strip()
-        if entry.replacement_id:
-            replacement = next(
-                (item for item in manuscript.replacements if item.id == entry.replacement_id), None
-            )
-            if replacement:
-                replacement.text = entry.text
-                replacement.provenance = "user"
-                replacement.author = "local user"
-        self.save_manuscript(manuscript)
+        publication = self.load_publication(publication_id)
+        section_id = publication.section(section_id).id
+        with _file_lock(self.manuscript_path(publication.id, section_id).with_suffix(".lock")):
+            manuscript = self.load_manuscript(publication.id, section_id)
+            if manuscript is None:
+                raise KeyError("Manuscript has not been prepared")
+            entry = next((item for item in manuscript.entries if item.id == entry_id), None)
+            if entry is None:
+                raise KeyError(f"Unknown manuscript entry: {entry_id}")
+            if text.strip() == entry.text:
+                return manuscript
+            entry.text = text.strip()
+            entry.edited = True
+            if entry.replacement_id:
+                replacement = next(
+                    (item for item in manuscript.replacements if item.id == entry.replacement_id),
+                    None,
+                )
+                if replacement:
+                    replacement.text = entry.text
+                    replacement.provenance = "user"
+                    replacement.author = "local user"
+            self.save_manuscript(manuscript)
         self.store.add_activity(publication_id, "info", f"Saved narration edit for {entry_id}")
         return manuscript
 

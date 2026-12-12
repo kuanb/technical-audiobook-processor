@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -97,6 +99,9 @@ def create_app(service: ApplicationService) -> FastAPI:
                 "publication": publication,
                 "section": section,
                 "manuscript": manuscript,
+                "replacements": (
+                    {item.id: item for item in manuscript.replacements} if manuscript else {}
+                ),
                 "audio_ready": audio_ready,
                 "guide_ready": guide_ready,
                 "alternate_renders": alternate_renders,
@@ -116,22 +121,26 @@ def create_app(service: ApplicationService) -> FastAPI:
     ):
         imports_dir = service.config.workspace / "imports"
         imports_dir.mkdir(parents=True, exist_ok=True)
-        source_path = imports_dir / Path(source.filename or "upload.xml").name
-        with source_path.open("wb") as output:
-            shutil.copyfileobj(source.file, output)
-        visual_path = None
-        if visual_reference and visual_reference.filename:
-            visual_path = imports_dir / Path(visual_reference.filename).name
-            with visual_path.open("wb") as output:
-                shutil.copyfileobj(visual_reference.file, output)
         try:
-            publication = service.import_publication(
-                source_path,
-                visual_reference=visual_path,
-                fetch_assets=fetch_assets,
-            )
+            with TemporaryDirectory(dir=imports_dir) as incoming:
+                upload_dir = Path(incoming)
+                source_path = upload_dir / Path(source.filename or "upload.xml").name
+                with source_path.open("wb") as output:
+                    shutil.copyfileobj(source.file, output)
+                visual_path = None
+                if visual_reference and visual_reference.filename:
+                    reference_dir = upload_dir / "reference"
+                    reference_dir.mkdir()
+                    visual_path = reference_dir / Path(visual_reference.filename).name
+                    with visual_path.open("wb") as output:
+                        shutil.copyfileobj(visual_reference.file, output)
+                publication = service.import_publication(
+                    source_path,
+                    visual_reference=visual_path,
+                    fetch_assets=fetch_assets,
+                )
         except Exception as exc:
-            return RedirectResponse(f"/?error={str(exc)}", status_code=303)
+            return RedirectResponse(f"/?{urlencode({'error': str(exc)})}", status_code=303)
         return RedirectResponse(f"/?publication_id={publication.id}", status_code=303)
 
     @app.post("/publications/{publication_id}/sections/{section_id}/prepare")
