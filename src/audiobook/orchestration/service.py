@@ -35,7 +35,7 @@ from audiobook.orchestration.speech import (
 from audiobook.orchestration.spending import SpeechBudget, SpeechReservation
 from audiobook.orchestration.store import StateStore
 from audiobook.packaging import assemble_mp3, build_reference_guide
-from audiobook.providers.contracts import ProviderError, ProviderErrorCode
+from audiobook.providers.contracts import EditorialDetail, ProviderError, ProviderErrorCode
 from audiobook.providers.registry import ProviderRegistry
 
 
@@ -182,14 +182,22 @@ class ApplicationService:
                 provider_id="orchestrator",
             )
 
-    def prepare(self, publication_id: str, section_id: str) -> tuple[NarrationManuscript, str]:
+    def prepare(
+        self,
+        publication_id: str,
+        section_id: str,
+        *,
+        detail: EditorialDetail = EditorialDetail.BALANCED,
+    ) -> tuple[NarrationManuscript, str]:
         job_id = self.store.create_job(publication_id, section_id, "editorial")
         try:
             self.store.update_job(
                 job_id, status="running", progress=0.1, message="Reading source IR"
             )
             publication = self.load_publication(publication_id)
-            manuscript = assemble_manuscript(publication, section_id, self.providers.editorial)
+            manuscript = assemble_manuscript(
+                publication, section_id, self.providers.editorial, detail=detail
+            )
             estimates = []
             for replacement in manuscript.replacements:
                 if replacement.provenance == "provider":

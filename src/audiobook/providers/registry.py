@@ -7,6 +7,7 @@ from audiobook.providers.contracts import EditorialProvider, SpeechProvider, Spe
 from audiobook.providers.google_tts import GoogleCloudSpeechProvider
 from audiobook.providers.macos_tts import MacOSSaySpeechProvider
 from audiobook.providers.mock import MockEditorialProvider, MockSpeechProvider, MockSpeechVerifier
+from audiobook.providers.source import SourceEditorialProvider
 
 
 class ProviderConfigurationError(ValueError):
@@ -15,7 +16,7 @@ class ProviderConfigurationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ProviderConfig:
-    editorial: str = "mock"
+    editorial: str = "source"
     speech: str = "macos"
     verifier: str = "mock"
     allow_paid_providers: bool = False
@@ -35,7 +36,7 @@ class ProviderRegistry:
 
     @classmethod
     def from_config(cls, config: ProviderConfig) -> ProviderRegistry:
-        editorial_factories = {"mock": MockEditorialProvider}
+        editorial_factories = {"mock": MockEditorialProvider, "source": SourceEditorialProvider}
         speech_factories = {
             "mock": MockSpeechProvider,
             "macos": MacOSSaySpeechProvider,
