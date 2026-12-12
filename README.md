@@ -29,7 +29,7 @@ audiobook prepare journal.pone.0362515 --section sec008
 audiobook synthesize journal.pone.0362515 --section sec008
 ```
 
-`prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The studio and section synthesis use local providers with a default external-cost ceiling of $0.
+`prepare` writes editable `manuscript.txt` and versioned `manuscript.json`. Preparing again preserves edits saved in the studio, including changes to the spoken prose and visual descriptions. The original source stays intact when a publication is imported again. `synthesize` retains deterministic chunk audio, creates an MP3 with FFmpeg, and exports an offline companion reference guide. The studio and section synthesis use local providers with a default external-cost ceiling of $0.
 
 ## Google Cloud voice preview
 

@@ -201,6 +201,7 @@ class ManuscriptEntry(BaseModel):
     text: str
     source_label: str | None = None
     replacement_id: str | None = None
+    edited: bool = False
 
 
 class NarrationManuscript(BaseModel):

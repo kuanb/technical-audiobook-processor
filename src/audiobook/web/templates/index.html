@@ -145,18 +145,20 @@
             </section>
 
             <section class="narration-pane">
-              <div class="pane-heading"><div><span class="pane-icon">◉</span><strong>Narration manuscript</strong></div><small>{% if manuscript %}Editable · autosaves on Save{% else %}Not prepared{% endif %}</small></div>
+              <div class="pane-heading"><div><span class="pane-icon">◉</span><strong>Narration manuscript</strong></div><small>{% if manuscript %}Editable{% else %}Not prepared{% endif %}</small></div>
               <div class="pane-scroll manuscript-list">
                 {% if manuscript %}
                   {% for entry in manuscript.entries %}
+                    {% set replacement = replacements.get(entry.replacement_id) %}
                     <article class="manuscript-entry {% if entry.entry_type == 'editorial_replacement' %}replacement{% endif %}">
                       <div class="entry-meta">
-                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% else %}<span>Original prose</span>{% endif %}
+                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% elif entry.edited %}<span>Edited narration</span>{% else %}<span>Original prose</span>{% endif %}
                         <code>{{ entry.source_block_id }}</code>
                       </div>
+                      {% if replacement and replacement.uncertainty %}<small class="source-location">{{ replacement.uncertainty }}</small>{% endif %}
                       <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/entries/{{ entry.id }}" method="post">
                         <textarea name="text" rows="{{ 3 if entry.text | length < 320 else 6 }}" spellcheck="true">{{ entry.text }}</textarea>
-                        <div class="entry-actions"><span>{{ entry.text | length }} characters</span><button class="text-button">Save</button></div>
+                        <div class="entry-actions">{% if entry.edited and entry.replacement_id %}<span>Edited locally</span>{% endif %}<span>{{ entry.text | length }} characters</span><button class="text-button">Save</button></div>
                       </form>
                     </article>
                   {% endfor %}

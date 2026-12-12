@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
 from audiobook.config import AppConfig
@@ -28,6 +31,66 @@ def test_artifacts_and_state_survive_service_restart(jats_path, tmp_path):
     restored_manuscript = restarted.load_manuscript(publication.id, "sec008")
     assert restored_manuscript is not None
     assert restored_manuscript.text == manuscript.text
+
+
+def test_prepare_preserves_legacy_prose_and_editorial_edits(jats_path, tmp_path):
+    config = config_for(tmp_path / "workspace")
+    service = ApplicationService(config)
+    publication = service.import_publication(jats_path)
+    section = publication.section("sec008")
+    manuscript, _ = service.prepare(publication.id, section.id)
+    source_entry, visual_entry = manuscript.entries[:2]
+    service.update_entry(publication.id, section.id, source_entry.id, "Edited spoken prose.")
+    saved = service.update_entry(
+        publication.id, section.id, visual_entry.id, "Edited figure description."
+    )
+    # Reproduce the saved JSON format before entries carried an explicit edit flag.
+    service.manuscript_path(publication.id, section.id).write_text(
+        saved.model_dump_json(exclude={"entries": {"__all__": {"edited"}}})
+    )
+
+    restarted = ApplicationService(config)
+    prepared_again, _ = restarted.prepare(publication.id, section.id)
+    entries = {entry.id: entry for entry in prepared_again.entries}
+    assert prepared_again.created_at == manuscript.created_at
+    assert entries[source_entry.id].text == "Edited spoken prose."
+    assert entries[visual_entry.id].text == "Edited figure description."
+    assert entries[source_entry.id].edited and entries[visual_entry.id].edited
+    replacement = next(
+        item for item in prepared_again.replacements if item.id == visual_entry.replacement_id
+    )
+    assert replacement.provenance == "user"
+    assert replacement.text == entries[visual_entry.id].text
+    assert restarted.load_publication(publication.id).section(section.id) == section
+    assert Path(publication.source_path).read_bytes() == jats_path.read_bytes()
+
+    client = TestClient(create_app(restarted))
+    page = client.get(f"/?publication_id={publication.id}&section_id={section.id}")
+    assert "Edited narration" in page.text and "Edited locally" in page.text
+
+
+def test_import_preserves_originals_and_reuses_identical_source(jats_path, tmp_path):
+    service = ApplicationService(config_for(tmp_path / "workspace"))
+    reference = tmp_path / "sample.pdf"
+    reference.write_bytes(b"%PDF-1.4 original visual reference")
+    original = service.import_publication(jats_path, visual_reference=reference)
+
+    duplicate = tmp_path / "copy.xml"
+    duplicate.write_bytes(jats_path.read_bytes())
+    assert service.import_publication(duplicate) == original
+    assert len(service.list_publications()) == 1
+
+    reference.write_bytes(b"%PDF-1.4 updated visual reference")
+    with_new_reference = service.import_publication(duplicate, visual_reference=reference)
+    assert original.visual_reference_path != with_new_reference.visual_reference_path
+    assert Path(original.visual_reference_path).read_bytes().endswith(b"original visual reference")
+    assert Path(with_new_reference.visual_reference_path).read_bytes() == reference.read_bytes()
+
+    duplicate.write_text(duplicate.read_text().replace("preserves prose", "has a different text"))
+    with pytest.raises(ValueError, match="different retained source"):
+        service.import_publication(duplicate)
+    assert service.load_publication(original.id) == with_new_reference
+    assert Path(original.source_path).read_bytes() == jats_path.read_bytes()
 
 
 def test_web_ui_displays_persisted_section_and_real_jobs(jats_path, tmp_path):

@@ -122,3 +122,28 @@ def assemble_manuscript(
         entries=entries,
         replacements=replacements,
     )
+
+
+def preserve_manuscript_edits(manuscript: NarrationManuscript, saved: NarrationManuscript) -> None:
+    saved_entries = {entry.id: entry for entry in saved.entries}
+    saved_replacements = {item.id: item for item in saved.replacements}
+    replacement_positions = {item.id: index for index, item in enumerate(manuscript.replacements)}
+    manuscript.created_at = saved.created_at
+    for entry in manuscript.entries:
+        previous = saved_entries.get(entry.id)
+        if previous is None:
+            continue
+        if entry.replacement_id is None:
+            # Manuscripts predating the edit flag stored edited prose directly in the entry.
+            if previous.edited or (
+                "edited" not in previous.model_fields_set and previous.text != entry.text
+            ):
+                entry.text = previous.text
+                entry.edited = True
+        else:
+            replacement = saved_replacements.get(previous.replacement_id or "")
+            if replacement and replacement.provenance == "user":
+                manuscript.replacements[replacement_positions[entry.replacement_id]] = replacement
+                entry.text = replacement.text
+                entry.replacement_id = replacement.id
+                entry.edited = True
