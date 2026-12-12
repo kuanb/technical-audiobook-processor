@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from audiobook.domain.models import Publication
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class StateStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    def _initialize(self) -> None:
+        with self.connect() as connection:
+            connection.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE IF NOT EXISTS publications (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    authors_json TEXT NOT NULL,
+                    doi TEXT,
+                    ir_path TEXT NOT NULL,
+                    source_sha256 TEXT NOT NULL,
+                    imported_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    publication_id TEXT NOT NULL,
+                    section_id TEXT,
+                    stage TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT '',
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                    actual_cost_usd REAL NOT NULL DEFAULT 0,
+                    output_path TEXT,
+                    error TEXT,
+                    paused INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(publication_id) REFERENCES publications(id)
+                );
+                CREATE TABLE IF NOT EXISTS activity (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    publication_id TEXT,
+                    level TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def save_publication(self, publication: Publication, ir_path: Path) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO publications(id,title,authors_json,doi,ir_path,source_sha256,imported_at)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    authors_json=excluded.authors_json,
+                    doi=excluded.doi,
+                    ir_path=excluded.ir_path,
+                    source_sha256=excluded.source_sha256,
+                    imported_at=excluded.imported_at
+                """,
+                (
+                    publication.id,
+                    publication.metadata.title,
+                    json.dumps(publication.metadata.authors),
+                    publication.metadata.doi,
+                    str(ir_path),
+                    publication.source_sha256,
+                    publication.imported_at.isoformat(),
+                ),
+            )
+        self.add_activity(publication.id, "success", "Publication imported and indexed")
+
+    def list_publications(self) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM publications ORDER BY imported_at DESC"
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "authors": json.loads(row["authors_json"]),
+            }
+            for row in rows
+        ]
+
+    def get_publication_record(self, publication_id: str) -> dict:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM publications WHERE id = ?", (publication_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown publication: {publication_id}")
+        return dict(row)
+
+    def load_publication(self, publication_id: str) -> Publication:
+        record = self.get_publication_record(publication_id)
+        return Publication.from_versioned_json(Path(record["ir_path"]).read_text(encoding="utf-8"))
+
+    def create_job(self, publication_id: str, section_id: str | None, stage: str) -> str:
+        job_id = f"job-{uuid.uuid4().hex[:12]}"
+        now = _now()
+        with self.connect() as connection:
+            connection.execute(
+                """INSERT INTO jobs(
+                    id,publication_id,section_id,stage,status,progress,message,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (job_id, publication_id, section_id, stage, "queued", 0, "Queued", now, now),
+            )
+        return job_id
+
+    def update_job(self, job_id: str, **changes: object) -> None:
+        allowed = {
+            "status",
+            "progress",
+            "message",
+            "estimated_cost_usd",
+            "actual_cost_usd",
+            "output_path",
+            "error",
+            "paused",
+        }
+        invalid = set(changes) - allowed
+        if invalid:
+            raise ValueError(f"Invalid job fields: {', '.join(sorted(invalid))}")
+        changes["updated_at"] = _now()
+        columns = ", ".join(f"{key} = ?" for key in changes)
+        with self.connect() as connection:
+            connection.execute(
+                f"UPDATE jobs SET {columns} WHERE id = ?",  # noqa: S608 - allowlisted columns
+                (*changes.values(), job_id),
+            )
+
+    def get_job(self, job_id: str) -> dict:
+        with self.connect() as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown job: {job_id}")
+        return dict(row)
+
+    def list_jobs(self, limit: int = 30) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_activity(self, publication_id: str | None, level: str, message: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO activity(publication_id,level,message,created_at) VALUES(?,?,?,?)",
+                (publication_id, level, message, _now()),
+            )
+
+    def list_activity(self, limit: int = 40) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM activity ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
