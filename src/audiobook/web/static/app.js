@@ -75,7 +75,12 @@ if (hasActiveJobs) {
         .slice(0, 8)
         .map((job) => `${job.id}:${job.status}:${job.updated_at}`)
         .join("|");
-      if (signature !== initialJobSignature) window.location.reload();
+      const hasUnsavedEdits = [...document.querySelectorAll("textarea")]
+        .some((entry) => entry.value !== entry.defaultValue);
+      const listening = [...document.querySelectorAll("audio")].some((player) => !player.paused);
+      if (signature !== initialJobSignature && !hasUnsavedEdits && !listening) {
+        window.location.reload();
+      }
     } catch (_) {
       // A transient local server restart needs no intrusive UI error.
     }

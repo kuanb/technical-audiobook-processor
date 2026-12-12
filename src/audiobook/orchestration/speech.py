@@ -44,14 +44,18 @@ def valid_wav(path: Path) -> bool:
         return False
 
 
+class SectionBusy(ValueError):
+    pass
+
+
 @contextmanager
-def section_render_lock(section_dir: Path) -> Iterator[None]:
+def section_render_lock(section_dir: Path, *, wait: bool = False) -> Iterator[None]:
     section_dir.mkdir(parents=True, exist_ok=True)
     with (section_dir / ".render.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ValueError("This section is already being rendered") from exc
+            raise SectionBusy("This section is already being rendered") from exc
         yield
 
 
