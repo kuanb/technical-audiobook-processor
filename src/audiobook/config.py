@@ -30,7 +30,7 @@ class AppConfig:
         return cls(
             workspace=root.resolve(),
             providers=ProviderConfig(
-                editorial=os.getenv("AUDIOBOOK_EDITORIAL_PROVIDER", "mock"),
+                editorial=os.getenv("AUDIOBOOK_EDITORIAL_PROVIDER", "source"),
                 speech=speech,
                 verifier=os.getenv("AUDIOBOOK_VERIFIER_PROVIDER", "mock"),
                 allow_paid_providers=_bool_env("AUDIOBOOK_ALLOW_PAID_PROVIDERS", False),

@@ -17,7 +17,7 @@ from audiobook.domain.models import (
     TableBlock,
 )
 from audiobook.editorial.manual import POLICY_VERSION, initial_replacement
-from audiobook.providers.contracts import EditorialProvider, EditorialRequest
+from audiobook.providers.contracts import EditorialDetail, EditorialProvider, EditorialRequest
 
 
 def _entry_id(block_id: str, entry_type: str) -> str:
@@ -27,20 +27,31 @@ def _entry_id(block_id: str, entry_type: str) -> str:
 def _provider_replacement(
     block: FigureBlock | TableBlock | PseudocodeBlock | EquationBlock,
     provider: EditorialProvider,
+    detail: EditorialDetail,
+    surrounding_prose: str,
 ) -> EditorialReplacement:
     caption = getattr(block, "caption", "") or getattr(block, "text", "")
-    label = getattr(block, "label", None) or block.original_identifier
+    label = block.label or (
+        "Equation" if isinstance(block, EquationBlock) else block.original_identifier
+    )
     request = EditorialRequest(
         request_id=f"editorial-{block.id}",
         source_block_id=block.id,
         source_label=label,
         source_text=caption,
+        source_kind=block.kind,
+        surrounding_prose=surrounding_prose,
+        table_headers=block.headers if isinstance(block, TableBlock) else (),
+        table_rows=block.rows if isinstance(block, TableBlock) else (),
+        step_count=len(block.steps) if isinstance(block, PseudocodeBlock) else None,
+        mathml=block.mathml if isinstance(block, EquationBlock) else None,
         visual_asset_path=(
             None
             if block.asset is None or block.asset.local_path is None
             else block.asset.local_path
         ),
         policy_version=POLICY_VERSION,
+        detail=detail,
     )
     result = provider.describe(request)
     return EditorialReplacement(
@@ -60,11 +71,13 @@ def assemble_manuscript(
     publication: Publication,
     section_id: str,
     provider: EditorialProvider,
+    *,
+    detail: EditorialDetail = EditorialDetail.BALANCED,
 ) -> NarrationManuscript:
     section = publication.section(section_id)
     entries: list[ManuscriptEntry] = []
     replacements: list[EditorialReplacement] = []
-    for block in section.blocks:
+    for index, block in enumerate(section.blocks):
         if isinstance(block, HeadingBlock):
             continue
         if isinstance(block, ParagraphBlock):
@@ -82,7 +95,26 @@ def assemble_manuscript(
                 initial_replacement(block)
                 if isinstance(block, (FigureBlock, TableBlock, PseudocodeBlock))
                 else None
-            ) or _provider_replacement(block, provider)
+            )
+            if replacement is None:
+                before = next(
+                    (
+                        item.text
+                        for item in reversed(section.blocks[:index])
+                        if isinstance(item, ParagraphBlock)
+                    ),
+                    "",
+                )
+                after = next(
+                    (
+                        item.text
+                        for item in section.blocks[index + 1 :]
+                        if isinstance(item, ParagraphBlock)
+                    ),
+                    "",
+                )
+                surrounding = "\n\n".join(text for text in (before[-1000:], after[:1000]) if text)
+                replacement = _provider_replacement(block, provider, detail, surrounding)
             replacements.append(replacement)
             entries.append(
                 ManuscriptEntry(

@@ -15,7 +15,12 @@ from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
 from audiobook.orchestration.spending import MICROS_PER_USD
 from audiobook.packaging.audio import AudioPackagingError
-from audiobook.providers.contracts import ProviderError, SpeechProvider, SpeechRequest
+from audiobook.providers.contracts import (
+    EditorialDetail,
+    ProviderError,
+    SpeechProvider,
+    SpeechRequest,
+)
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
 
 app = typer.Typer(
@@ -77,10 +82,13 @@ def inspect(
 def prepare(
     publication_id: str,
     section: Annotated[str, typer.Option("--section")] = "sec008",
+    detail: Annotated[
+        EditorialDetail, typer.Option(help="Level of detail for automatic descriptions")
+    ] = EditorialDetail.BALANCED,
     workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
 ) -> None:
     """Create an editable narration manuscript without paid requests."""
-    manuscript, job_id = _service(workspace).prepare(publication_id, section)
+    manuscript, job_id = _service(workspace).prepare(publication_id, section, detail=detail)
     typer.echo(f"Prepared {len(manuscript.entries)} entries ({job_id})")
 
 

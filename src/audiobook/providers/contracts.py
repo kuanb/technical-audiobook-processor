@@ -37,15 +37,26 @@ class ProviderUsage(ContractModel):
     cost_usd: float | None = Field(default=0, ge=0)
 
 
+class EditorialDetail(StrEnum):
+    CONCISE = "concise"
+    BALANCED = "balanced"
+    DETAILED = "detailed"
+
+
 class EditorialRequest(ContractModel):
     request_id: str
     source_block_id: str
     source_label: str
     source_text: str
+    source_kind: Literal["figure", "table", "pseudocode", "equation"] | None = None
     surrounding_prose: str = ""
     visual_asset_path: Path | None = None
+    table_headers: tuple[tuple[str, ...], ...] = ()
+    table_rows: tuple[tuple[str, ...], ...] = ()
+    step_count: int | None = Field(default=None, ge=0)
+    mathml: str | None = None
     policy_version: str
-    detail: Literal["concise", "balanced", "detailed"] = "balanced"
+    detail: EditorialDetail = EditorialDetail.BALANCED
 
 
 class EditorialResult(ContractModel):

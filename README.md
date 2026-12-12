@@ -33,6 +33,8 @@ audiobook synthesize journal.pone.0362515 --section sec008
 
 The studio queues local speech jobs and shows progress while audio is rendered. Pause takes effect after the current clip. Resume and Retry reuse finished clips, including after a studio restart. Live Google Cloud synthesis requires CLI approval.
 
+Automatic descriptions use the retained source by default. Figure captions carry a review note for plotted details. Tables can include ranges from numeric columns with consistent units, and supported MathML display equations get a spoken form. Use `prepare --detail concise`, `balanced`, or `detailed` to control automatic table detail. Existing reviewed edits and the hand-authored Section 3.2 descriptions carry forward.
+
 ## Google Cloud voice preview
 
 Estimate the cost of voicing one saved manuscript entry with Chirp 3 HD. This command runs locally and works without Google credentials or the optional SDK.
