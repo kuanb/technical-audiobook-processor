@@ -10,7 +10,7 @@
     </header>
     {% if error %}<p class="form-error" role="alert">{{ error }}{% if diagnostic_id %} <a href="/desktop/diagnostics/{{ diagnostic_id }}">Error details</a>{% endif %}</p>{% endif %}
     {% if view == 'settings' %}
-      <p class="hint">Both cloud keys use one Mac Keychain entry. Audiobook Studio can reuse approved access for this session. The Mac voice works without keys.</p>
+      <p class="hint">Studio stores cloud keys in Mac Keychain and reuses approved access during the current session. The Mac voice works without keys.</p>
       {% if saved %}<p class="form-status" role="status">Settings saved.</p>{% endif %}
       <form class="setup-form" action="/desktop/settings" method="post">
         <section class="setup-card">
