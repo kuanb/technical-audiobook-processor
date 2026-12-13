@@ -1,0 +1,24 @@
+{% from "player_controls.html" import playback_speed, speech_model %}
+{% if audio_ready %}
+  <section class="player-card" data-audio-player>
+    <button class="play-glyph" aria-hidden="true">▶</button>
+    <div><strong>{{ section.title }}</strong><small>{% if local_render %}{{ speech_model(local_render.provider_id, local_render.voice_name) }}{% if local_render.voice_name %} · {{ local_render.voice_name }}{% endif %}{% else %}Locally rendered MP3{% endif %}</small></div>
+    <audio controls preload="metadata" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio"></audio>
+    <div class="player-actions">
+      {{ playback_speed('Local narration') }}
+      {% if guide_ready %}<a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide">Visual guide ↗</a>{% endif %}
+    </div>
+  </section>
+{% endif %}
+
+{% for render in alternate_renders %}
+  <section class="player-card" data-audio-player>
+    <span class="play-glyph" aria-hidden="true">▶</span>
+    <div><strong>{{ speech_model(render.provider_id, render.voice_name) }}</strong><small>{{ render.voice_name }}</small></div>
+    <audio controls preload="metadata" aria-label="{{ render.voice_name }} narration" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio?render={{ render.id }}"></audio>
+    <div class="player-actions">
+      {{ playback_speed(render.voice_name or render.provider_id) }}
+      <a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide?render={{ render.id }}">Visual guide ↗</a>
+    </div>
+  </section>
+{% endfor %}

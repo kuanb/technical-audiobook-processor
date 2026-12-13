@@ -1,55 +1,26 @@
-{% from "player_controls.html" import playback_speed, speech_model %}
-{% macro render_form(action, label) %}
-  <form action="{{ action }}" method="post" class="setup-card setup-form" data-busy="Queueing audio…">
-    <label>Voice
-      <select name="voice">
-        <option value="cloud"{% if voice == 'cloud' %} selected{% endif %}>{{ speech_model('google', google_voice) }} · {{ google_voice }}</option>
-        <option value="local"{% if voice == 'local' %} selected{% endif %}>Mac voice · {{ local_voice }} · Free</option>
-      </select>
-    </label>
-    {% if google_configured %}
-      <p class="hint">Chirp 3 HD is the default because your Google Cloud key is saved.</p>
-    {% else %}
-      <p class="hint">Add a Google Cloud Text-to-Speech key <a href="/desktop/settings">in Settings</a> to use Chirp 3 HD.</p>
-    {% endif %}
-    {% if estimate is not none %}<p>Estimated Google cost <strong>USD {{ '%.6f'|format(estimate) }}</strong></p>{% endif %}
-    <label>Google run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="{{ run_limit }}"></label>
-    <p class="hint">USD {{ '%.6f'|format(remaining_budget) }} remaining in this workspace. <a href="/desktop/settings">Workspace settings</a></p>
-    <label class="check"><input type="checkbox" name="approve" value="true"> Approve sending the reviewed narration to Google Cloud within this limit</label>
-    <button class="button primary">{{ label }}</button>
-  </form>
-{% endmacro %}
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Audiobook Studio</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
-  <script src="{{ url_for('static', path='/app.js') }}" defer></script>
-</head>
-<body class="desktop-page">
-  <header class="desktop-bar"><a href="/"><strong>Audiobook Studio</strong></a>
-    <nav aria-label="Studio"><a href="/">Library</a><a href="/desktop/new">New book</a><a href="/desktop/settings">Settings</a></nav>
-  </header>
-  <main class="desktop-content">
+{% extends "studio_shell.html" %}
+{% from "job_cards.html" import job_card with context %}
+{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue'}[view] %}
+{% block workspace %}
+  <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
+  <div class="desktop-content">
+    <header class="view-heading"><h1>{{ page_title }}</h1></header>
     {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
     {% if view == 'settings' %}
-      <h1>Settings</h1>
-      <p>Keys are stored in your Mac Keychain. The built-in Mac voice is available without an API account.</p>
+      <p class="hint">API keys are stored in your Mac Keychain. The Mac voice works without keys.</p>
       {% if saved %}<p class="form-status" role="status">Settings saved.</p>{% endif %}
       <form class="setup-form" action="/desktop/settings" method="post">
-        <section class="setup-card mint">
+        <section class="setup-card">
           <h2>Google Cloud narration</h2>
-          <p>Use a restricted API key from a billing-enabled project with Text-to-Speech enabled. Saving a key selects Chirp 3 HD by default for new renders.</p>
+          <p>Save a Text-to-Speech key from a billed project to make Chirp 3 HD the default voice.</p>
           <label>Google Cloud API key
             <input name="google_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.google else 'Paste your key' }}">
           </label>
           {% if keys.google %}<label class="check"><input type="checkbox" name="clear_google" value="true"> Remove the saved Google key</label>{% endif %}
         </section>
-        <section class="setup-card peach">
+        <section class="setup-card">
           <h2>OpenAI drafts</h2>
-          <p>Use an OpenAI API key to summarize source files from a listening brief.</p>
+          <p>Save a key to draft collection summaries from your readings and listening brief.</p>
           <label>OpenAI API key
             <input name="openai_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.openai else 'Paste your key' }}">
           </label>
@@ -66,10 +37,9 @@
       </form>
       <p class="workspace-path">Library folder <code>{{ workspace }}</code></p>
     {% elif view == 'new' %}
-      <h1>New book</h1>
-      <p>Start with a listening brief and your source files.</p>
       <form class="setup-form" action="/desktop/new" method="post" enctype="multipart/form-data" data-busy="Creating book…">
         <section class="setup-card">
+          <h2>Sources</h2>
           <label>Book type
             <select name="kind">
               <option value="collection"{% if kind|default('collection') == 'collection' %} selected{% endif %}>Collection of readings</option>
@@ -77,63 +47,49 @@
               <option value="book"{% if kind == 'book' %} selected{% endif %}>DRM-free book</option>
             </select>
           </label>
-          <label>Book title
-            <input name="title" maxlength="250" value="{{ title|default('') }}" placeholder="Leave blank to use the title of a JATS or EPUB file">
-          </label>
-          <label>Author or editor <input name="author" maxlength="250" value="{{ author|default('') }}"></label>
-          <label>Listening brief
-            <textarea name="brief" rows="4" maxlength="10000" placeholder="Summarize each reading and keep the authors’ arguments separate.">{{ brief|default('') }}</textarea>
-          </label>
           <label>Source files
             <input type="file" name="sources" accept=".xml,.jats,.epub,.pdf,.txt,.md" multiple required>
           </label>
-          <p class="hint">For papers, prefer JATS XML with an optional PDF. The app also accepts text PDFs, plain text, Markdown, and DRM-free EPUBs.</p>
+          <p class="hint">Use JATS XML with an optional PDF for papers with figures and tables. You can also import DRM-free EPUBs, text PDFs, Markdown, and plain text.</p>
         </section>
-        <section class="setup-card peach">
-          <h2>Draft a collection with OpenAI</h2>
-          <p>Send the brief and the text you selected to OpenAI. Each reading becomes a separate draft chapter for review.</p>
+        <section class="setup-card">
+          <h2>Book details</h2>
+          <div class="field-grid">
+            <label>Book title
+              <input name="title" maxlength="250" value="{{ title|default('') }}" placeholder="Optional for JATS or EPUB">
+            </label>
+            <label>Author or editor <input name="author" maxlength="250" value="{{ author|default('') }}"></label>
+          </div>
+          <label>Listening brief
+            <textarea name="brief" rows="4" maxlength="10000" placeholder="Describe what you want the listener to take away.">{{ brief|default('') }}</textarea>
+          </label>
+        </section>
+        <details class="setup-card option-card"{% if cloud_draft %} open{% endif %}>
+          <summary>Optional OpenAI collection draft</summary>
+          <p>Send your reading text and listening brief to OpenAI to draft one chapter per reading.</p>
           <label class="check"><input type="checkbox" name="cloud_draft" value="true"{% if cloud_draft %} checked{% endif %}> Generate original summaries with OpenAI</label>
           <label>Draft run limit (USD)
             <input inputmode="decimal" type="number" name="max_draft_cost" min="0" step="0.000001" value="{{ max_draft_cost|default(0) }}">
           </label>
-        </section>
-        <button class="button primary">Create book</button>
+        </details>
+        <div class="workflow-actions">
+          <button class="button primary">Create book</button>
+          <span class="hint">Opens the manuscript for review.</span>
+        </div>
       </form>
-    {% elif view == 'section' %}
-      <a class="text-button" href="/?publication_id={{ publication.id }}&amp;section_id={{ section.id }}">← Back to manuscript</a>
-      <h1>Generate section audio</h1>
-      <p>{{ section.title }} · <a href="/desktop/books/{{ publication.id }}">Render the whole book</a></p>
-      {% if not prepared %}<p class="hint">Prepare and review the manuscript before using Chirp 3 HD.</p>{% endif %}
-      {{ render_form('/desktop/sections/' ~ publication.id ~ '/' ~ section.id ~ '/render', 'Generate section audio') }}
     {% else %}
-      <a class="text-button" href="/?publication_id={{ publication.id }}">← Back to manuscript</a>
-      <h1>{{ publication.metadata.title }}</h1>
-      <p>{{ ready }} of {{ sections|length }} chapters prepared</p>
-      {% if queued %}<p class="form-status" role="status">Render queued. <a href="/?publication_id={{ publication.id }}">Follow progress in the studio</a>, then reload this page for the export.</p>{% endif %}
-      {% if sections and ready < sections|length %}
-        <form action="/desktop/books/{{ publication.id }}/prepare" method="post" data-busy="Preparing chapters…"><button class="button primary">Prepare all chapters</button></form>
-      {% elif ready %}
-        <h2>Render audiobook</h2>
-        {{ render_form('/desktop/books/' ~ publication.id ~ '/render', 'Render audiobook') }}
-      {% endif %}
-      <section class="book-exports">
-        <h2>Exports</h2>
-        {% for export in exports %}
-          {% set base = '/desktop/books/' ~ publication.id ~ '/' ~ export.id %}
-          <article class="setup-card mint" data-audio-player>
-            <h3>{{ export.title }}</h3>
-            <p>{{ export.chapter_count }} chapters · {{ '%d:%02d'|format(export.seconds // 60, export.seconds % 60) }}</p>
-            {% for narration in export.voices %}<p>{{ speech_model(narration.provider, narration.voice) }} · {{ narration.voice }}</p>{% endfor %}
-            <audio controls preload="metadata" src="{{ base }}/audiobook.m4b"></audio>
-            <div class="player-actions">
-              {{ playback_speed(export.title) }}
-              <a class="button secondary" href="{{ base }}/audiobook.m4b?download=true">Download M4B</a>
-              <a class="button secondary" href="{{ base }}/reference-guide.html">Chapter guide</a>
-            </div>
-          </article>
-        {% else %}<p>Rendered books appear here.</p>{% endfor %}
+      <section class="queue-group">
+        <h2>In progress</h2>
+        {% for job in active_jobs %}
+          {{ job_card(job, queue=true) }}
+        {% else %}<p class="hint">No jobs in progress.</p>{% endfor %}
+      </section>
+      <section class="queue-group">
+        <h2>Recent jobs</h2>
+        {% for job in state.jobs | rejectattr('status', 'in', ['queued', 'running', 'paused']) %}
+          {{ job_card(job, queue=true) }}
+        {% else %}<p class="hint">Completed and failed jobs will appear here.</p>{% endfor %}
       </section>
     {% endif %}
-  </main>
-</body>
-</html>
+  </div>
+{% endblock %}

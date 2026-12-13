@@ -1,0 +1,75 @@
+{% from "book_controls.html" import chapter_picker, render_form with context %}
+{% from "player_controls.html" import playback_speed, speech_model %}
+{% set selected_id = section.id if section else '' %}
+{% if step == 'audio' %}
+  <section class="workflow-content" aria-labelledby="audio-title">
+    <header class="view-heading">
+      <h2 id="audio-title">Generate audio</h2>
+      <p class="hint">Choose the whole book for a chaptered M4B, or generate a single chapter to listen in the studio.</p>
+    </header>
+    <nav class="audio-scope" aria-label="Audio scope">
+      <a class="button" href="/?{{ book_query }}&amp;step=audio"{% if scope == 'book' %} aria-current="page"{% endif %}>Whole book</a>
+      {% if section %}<a class="button" href="/?{{ book_query }}&amp;step=audio&amp;scope=chapter"{% if scope == 'chapter' %} aria-current="page"{% endif %}>Single chapter</a>{% endif %}
+    </nav>
+    {% if scope == 'chapter' and section %}{{ chapter_picker(publication, section, 'audio') }}{% endif %}
+    {% if render_job and render_job.status in ['queued', 'running', 'paused'] %}
+      <div class="form-status" role="status"><strong>{{ render_job.status | capitalize }}</strong> · {{ render_job.message }}. <a href="/desktop/queue">Open Processing Queue</a></div>
+    {% else %}
+      {% if render_job and render_job.status == 'failed' %}<p class="form-error" role="alert">{{ render_job.error or render_job.message }}</p>{% endif %}
+      {% if render_ready %}
+        {% if scope == 'chapter' and section %}
+          {{ render_form('/desktop/sections/' ~ publication.id ~ '/' ~ section.id ~ '/render', 'Generate chapter audio', selected_id) }}
+        {% else %}
+          {{ render_form('/desktop/books/' ~ publication.id ~ '/render', 'Generate audiobook', selected_id) }}
+        {% endif %}
+      {% else %}
+        <div class="setup-card workflow-empty">
+          <h3>Prepare the manuscript first</h3>
+          <p>{{ 'Prepare this chapter before generating audio.' if scope == 'chapter' else 'Prepare every chapter before generating the whole audiobook.' }}</p>
+          <a class="button primary" href="/?{{ book_query }}">Review manuscript</a>
+        </div>
+      {% endif %}
+    {% endif %}
+    {% if scope == 'book' and exports %}
+      <div class="workflow-actions"><a class="button primary" href="/?{{ book_query }}&amp;step=export">Continue to export</a></div>
+    {% endif %}
+  </section>
+  {% if scope == 'chapter' and section and (audio_ready or alternate_renders) %}
+    <h3 class="workflow-recordings-heading">Chapter recordings</h3>
+    {% include "section_players.html" %}
+  {% endif %}
+{% else %}
+  <section class="workflow-content" aria-labelledby="export-title">
+    <header class="view-heading"><h2 id="export-title">Export</h2></header>
+    {% if exports %}
+      <div class="book-exports">
+        {% for export in exports %}
+          {% set base = '/desktop/books/' ~ publication.id ~ '/' ~ export.id %}
+          <article class="setup-card" data-audio-player>
+            <h3>{{ export.title }}</h3>
+            <p>{{ export.chapter_count }} {{ 'chapter' if export.chapter_count == 1 else 'chapters' }} · {{ '%d:%02d' | format(export.seconds // 60, export.seconds % 60) }}</p>
+            {% for narration in export.voices %}<p>{{ speech_model(narration.provider, narration.voice) }} · {{ narration.voice }}</p>{% endfor %}
+            <audio controls preload="metadata" src="{{ base }}/audiobook.m4b"></audio>
+            <div class="player-actions">
+              {{ playback_speed(export.title) }}
+              <a class="button primary" href="{{ base }}/audiobook.m4b?download=true">Download M4B</a>
+              <a class="button secondary" href="{{ base }}/reference-guide.html">Chapter guide</a>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="setup-card workflow-empty">
+        {% if render_job and render_job.status in ['queued', 'running'] %}
+          <h3>Your audiobook is in progress</h3>
+          <p>The M4B will appear here when generation finishes.</p>
+          <a class="button secondary" href="/desktop/queue">Open Processing Queue</a>
+        {% else %}
+          <h3>No audiobook export yet</h3>
+          <p>Generate audio for the whole book to create a downloadable M4B and chapter guide.</p>
+          <a class="button primary" href="/?{{ book_query }}&amp;step=audio">Generate audiobook</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </section>
+{% endif %}

@@ -1,0 +1,41 @@
+{% from "player_controls.html" import speech_model %}
+
+{% macro chapter_picker(publication, section, step) %}
+  <form class="chapter-picker" action="/" method="get">
+    <input type="hidden" name="publication_id" value="{{ publication.id }}">
+    <input type="hidden" name="step" value="{{ step }}">
+    {% if step == 'audio' %}<input type="hidden" name="scope" value="chapter">{% endif %}
+    <label for="chapter-select">Chapter or section</label>
+    <select id="chapter-select" name="section_id">
+      {% for item in publication.sections %}
+        <option value="{{ item.id }}"{% if section and item.id == section.id %} selected{% endif %}>{{ item.title }}</option>
+      {% endfor %}
+    </select>
+    <button class="button secondary">Open</button>
+  </form>
+{% endmacro %}
+
+{% macro render_form(action, label, section_id) %}
+  <form action="{{ action }}" method="post" class="setup-card setup-form" data-busy="Queueing audio…" data-render-form>
+    <input type="hidden" name="section_id" value="{{ section_id }}">
+    <label>Voice
+      <select name="voice">
+        <option value="cloud"{% if voice == 'cloud' %} selected{% endif %}>{{ speech_model('google', google_voice) }} · {{ google_voice }}</option>
+        <option value="local"{% if voice == 'local' %} selected{% endif %}>Mac voice · {{ local_voice }} · Free</option>
+      </select>
+    </label>
+    {% if google_configured %}
+      <p class="hint">Your saved Google Cloud key makes Chirp 3 HD the default.</p>
+    {% else %}
+      <p class="hint">Add a Google Cloud Text-to-Speech key <a href="/desktop/settings">in Settings</a> to use Chirp 3 HD.</p>
+    {% endif %}
+    <details class="render-budget"{% if voice == 'cloud' %} open{% endif %} data-render-budget>
+      <summary>Google Cloud cost and approval</summary>
+      {% if estimate is not none %}<p>Estimated Google cost <strong>USD {{ '%.6f' | format(estimate) }}</strong></p>{% endif %}
+      <label>Google run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="{{ run_limit }}"></label>
+      <p class="hint">USD {{ '%.6f' | format(remaining_budget) }} remaining in this workspace. <a href="/desktop/settings">Workspace settings</a></p>
+      <label class="check"><input type="checkbox" name="approve" value="true"> Approve sending the reviewed narration to Google Cloud within this limit</label>
+    </details>
+    <button class="button primary">{{ label }}</button>
+  </form>
+{% endmacro %}

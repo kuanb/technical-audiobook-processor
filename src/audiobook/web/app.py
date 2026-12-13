@@ -14,8 +14,15 @@ from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.ingestion.epub import read_epub_image
+from audiobook.orchestration.library import recover_interrupted_books
 from audiobook.orchestration.service import ApplicationService
-from audiobook.web.desktop_routes import desktop_routes
+from audiobook.web.desktop_routes import (
+    AudioScope,
+    RenderVoice,
+    WorkflowStep,
+    book_workflow,
+    desktop_routes,
+)
 from audiobook.web.desktop_settings import DesktopSettings
 
 
@@ -42,21 +49,23 @@ def create_app(
 ) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
-    desktop_enabled = bool(desktop_token and keychain)
+    desktop_settings = (
+        DesktopSettings(service.config.workspace, keychain) if desktop_token and keychain else None
+    )
+    desktop_enabled = desktop_settings is not None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         service.recover_interrupted_speech()
         if desktop_enabled:
             service.recover_interrupted_speech("google")
+            recover_interrupted_books(service)
         yield
 
     app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=package_dir / "static"), name="static")
-    if desktop_token and keychain:
-        app.include_router(
-            desktop_routes(service, DesktopSettings(service.config.workspace, keychain), templates)
-        )
+    if desktop_token and desktop_settings:
+        app.include_router(desktop_routes(service, desktop_settings, templates))
 
         @app.middleware("http")
         async def desktop_session(request: Request, call_next):
@@ -109,6 +118,10 @@ def create_app(
         publication_id: str | None = None,
         section_id: str | None = None,
         error: str | None = None,
+        step: WorkflowStep = "review",
+        scope: AudioScope = "book",
+        voice: RenderVoice | None = None,
+        run_limit: float | None = None,
     ):
         state = service.state()
         publication = None
@@ -130,22 +143,39 @@ def create_app(
                         else publication.sections[0].id
                     )
                     section = publication.section(requested)
-                    manuscript = service.load_manuscript(publication.id, section.id)
-                    export_dir = (
-                        service.publication_directory(publication.id) / "exports" / section.id
-                    )
-                    audio_ready = (export_dir / "audiobook.mp3").is_file()
-                    guide_ready = (export_dir / "reference-guide.html").is_file()
-                    for job in service.store.list_completed_speech_jobs(publication.id, section.id):
-                        path = _verified_render_path(export_dir, job["output_path"])
-                        if path is None:
-                            continue
-                        if path.parent == export_dir.resolve():
-                            local_render = job
-                        else:
-                            alternate_renders.append(job)
+                    if not desktop_enabled or step == "review":
+                        manuscript = service.load_manuscript(publication.id, section.id)
+                    if not desktop_enabled or (step == "audio" and scope == "chapter"):
+                        export_dir = (
+                            service.publication_directory(publication.id) / "exports" / section.id
+                        )
+                        audio_ready = (export_dir / "audiobook.mp3").is_file()
+                        guide_ready = (export_dir / "reference-guide.html").is_file()
+                        for job in service.store.list_completed_speech_jobs(
+                            publication.id, section.id
+                        ):
+                            path = _verified_render_path(export_dir, job["output_path"])
+                            if path is None:
+                                continue
+                            if path.parent == export_dir.resolve():
+                                local_render = job
+                            else:
+                                alternate_renders.append(job)
             except KeyError:
                 publication = None
+        workflow = {}
+        if desktop_settings is not None and publication is not None:
+            workflow = book_workflow(
+                service,
+                desktop_settings,
+                publication,
+                section,
+                state["jobs"],
+                step=step,
+                scope=scope,
+                voice=voice,
+                run_limit=run_limit,
+            )
         return templates.TemplateResponse(
             request,
             "index.html",
@@ -163,6 +193,9 @@ def create_app(
                 "alternate_renders": alternate_renders,
                 "error": error,
                 "desktop_enabled": desktop_enabled,
+                "step": step,
+                "scope": scope,
+                **workflow,
             },
         )
 
@@ -231,25 +264,36 @@ def create_app(
             f"/?publication_id={publication_id}&section_id={section_id}", status_code=303
         )
 
+    def job_redirect(return_to: str, **parameters) -> RedirectResponse:
+        if desktop_enabled and return_to == "queue":
+            error = parameters.get("error")
+            query = f"?{urlencode({'error': error})}" if error else ""
+            return RedirectResponse(f"/desktop/queue{query}", status_code=303)
+        return _studio_redirect(**parameters)
+
     @app.post("/jobs/{job_id}/pause")
-    def pause(job_id: str):
+    def pause(job_id: str, return_to: str = Form("")):
         try:
             job = service.pause_speech_job(job_id)
         except (KeyError, ValueError) as exc:
-            return _studio_redirect(error=str(exc))
-        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
+            return job_redirect(return_to, error=str(exc))
+        return job_redirect(
+            return_to, publication_id=job["publication_id"], section_id=job["section_id"]
+        )
 
     @app.post("/jobs/{job_id}/resume")
-    def resume(job_id: str, background_tasks: BackgroundTasks):
+    def resume(job_id: str, background_tasks: BackgroundTasks, return_to: str = Form("")):
         try:
             job = service.resume_speech_job(job_id)
             background_tasks.add_task(service.run_queued_speech, job_id)
         except (KeyError, ValueError) as exc:
-            return _studio_redirect(error=str(exc))
-        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
+            return job_redirect(return_to, error=str(exc))
+        return job_redirect(
+            return_to, publication_id=job["publication_id"], section_id=job["section_id"]
+        )
 
     @app.post("/jobs/{job_id}/retry")
-    def retry(job_id: str, background_tasks: BackgroundTasks):
+    def retry(job_id: str, background_tasks: BackgroundTasks, return_to: str = Form("")):
         try:
             job = service.store.get_job(job_id)
             if job["stage"] == "speech":
@@ -258,8 +302,10 @@ def create_app(
             else:
                 service.retry_job(job_id)
         except Exception as exc:
-            return _studio_redirect(error=str(exc))
-        return _studio_redirect(publication_id=job["publication_id"], section_id=job["section_id"])
+            return job_redirect(return_to, error=str(exc))
+        return job_redirect(
+            return_to, publication_id=job["publication_id"], section_id=job["section_id"]
+        )
 
     @app.get("/publications/{publication_id}/sections/{section_id}/audio")
     def audio(publication_id: str, section_id: str, render: str | None = None):

@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import wave
+import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -95,11 +96,13 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
     assert [section.title for section in publication.sections] == ["First", "Second"]
     assert service.load_manuscript(publication_id, "reading-01").text == "First chapter prose."
     base = f"/desktop/books/{publication_id}"
-    assert "2 of 2 chapters prepared" in client.get(base).text
+    assert "2 of 2 chapters prepared" in client.get(f"/?publication_id={publication_id}").text
     denied = client.post(f"{base}/render", data={"voice": "cloud", "run_limit": "1"})
     assert "Check the approval box" in denied.text
     response = client.post(f"{base}/render", data={"voice": "local"})
     assert response.status_code == 200
+    assert "Continue to export" in response.text
+    assert "Download M4B" in client.get(base).text
     job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
     assert job["status"] == "completed", job["error"]
     audio_path = Path(job["output_path"])
@@ -150,12 +153,12 @@ def test_desktop_defaults_to_chirp_with_a_key_and_requires_paid_approval(desktop
     publication_id = service.list_publications()[0]["id"]
     section = f"/desktop/sections/{publication_id}/reading-01/render"
     book = f"/desktop/books/{publication_id}"
-    assert section in client.get(f"/?publication_id={publication_id}").text
+    assert section in client.get(f"/?publication_id={publication_id}&step=audio&scope=chapter").text
     assert '<option value="local" selected>' in client.get(section).text
     assert 'name="workspace_budget_usd"' in client.get("/desktop/settings").text
     assert 'value="10.0" required' in client.get("/desktop/settings").text
     client.post("/desktop/settings", data={"google_key": "mock-chirp-key"})
-    for view in (section, book):
+    for view in (section, f"/?publication_id={publication_id}&step=audio"):
         html = client.get(view).text
         assert '<option value="cloud" selected>' in html and DEFAULT_VOICE in html
         assert 'name="run_limit" min="0" step="0.000001" value="10.0"' in html
@@ -196,7 +199,7 @@ def test_desktop_defaults_to_chirp_with_a_key_and_requires_paid_approval(desktop
 
     response = client.post(f"{book}/render", data=approval)
     assert response.status_code == 200
-    assert "Google Cloud · Chirp 3 HD · " + DEFAULT_VOICE in response.text
+    assert "Google Cloud · Chirp 3 HD · " + DEFAULT_VOICE in client.get(book).text
     assert requests == ["Read this whole paragraph.", "Read this second paragraph."]
     book_job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
     assert book_job["status"] == "completed", book_job["error"]
@@ -205,6 +208,65 @@ def test_desktop_defaults_to_chirp_with_a_key_and_requires_paid_approval(desktop
     client.post("/desktop/settings", data={"workspace_budget_usd": "0"})
     denied = client.post(section, data=approval)
     assert "remaining workspace budget" in denied.text and len(requests) == 2
+
+
+def test_desktop_epub_workflow_and_queue_keep_the_studio_sidebar(desktop):
+    client, service, _ = desktop
+    _sign_in(client)
+    for path in ("/desktop/new", "/desktop/settings", "/desktop/queue"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert 'aria-label="Studio"' in page.text
+        assert f'href="{path}" aria-current="page"' in page.text
+    assert "No jobs in progress" in client.get("/desktop/queue").text
+
+    epub = io.BytesIO()
+    with zipfile.ZipFile(epub, "w") as archive:
+        archive.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+        )
+        archive.writestr(
+            "book.opf",
+            "<package><metadata><title>Workflow sample</title></metadata><manifest>"
+            '<item id="first" href="first.xhtml"/><item id="second" href="second.xhtml"/>'
+            '</manifest><spine><itemref idref="first"/><itemref idref="second"/></spine></package>',
+        )
+        for name in ("first", "second"):
+            archive.writestr(
+                f"{name}.xhtml",
+                f"<html><body><h1>{name.title()}</h1><p>Read {name}.</p></body></html>",
+            )
+    imported = client.post("/import", files={"source": ("sample.epub", epub.getvalue())})
+    assert imported.status_code == 200 and "0 of 2 chapters prepared" in imported.text
+    publication_id = service.list_publications()[0]["id"]
+    review = f"/?publication_id={publication_id}&section_id=second"
+    audio = f"{review}&step=audio"
+    export = f"{review}&step=export"
+    assert "Prepare the manuscript first" in client.get(audio).text
+    assert "No audiobook export yet" in client.get(export).text
+
+    prepared = client.post(
+        f"/desktop/books/{publication_id}/prepare", data={"section_id": "second"}
+    )
+    assert prepared.status_code == 200 and "2 of 2 chapters prepared" in prepared.text
+    assert "Read second." in prepared.text and "Read first." not in prepared.text
+    assert "<audio" not in prepared.text and "Continue to audio" in prepared.text
+    manuscript = service.load_manuscript(publication_id, "second")
+    section_path = f"/publications/{publication_id}/sections/second"
+    client.post(f"{section_path}/entries/{manuscript.entries[0].id}", data={"text": "Revised."})
+    assert "Revised." in client.get(review).text
+    whole_book = client.get(audio).text
+    assert "Generate audiobook" in whole_book and 'name="text"' not in whole_book
+    assert "Generate chapter audio" in client.get(f"{audio}&scope=chapter").text
+
+    job = service.queue_local_speech(publication_id, "second")
+    queue = client.get("/desktop/queue").text
+    assert "Chapter audio" in queue and "Workflow sample" in queue
+    assert "Manuscript preparation" in queue and "Pause" in queue
+    paused = client.post(f"/jobs/{job}/pause", data={"return_to": "queue"})
+    assert paused.url.path == "/desktop/queue" and "Paused" in paused.text
+    assert "Resume" in paused.text
 
 
 def test_google_key_adapter_uses_authenticated_rest_and_saves_audio(tmp_path, monkeypatch):

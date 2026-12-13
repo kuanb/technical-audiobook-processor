@@ -1,0 +1,88 @@
+{% from "job_cards.html" import job_card with context %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if publication %}{{ publication.metadata.title }} · {% elif page_title %}{{ page_title }} · {% endif %}Audiobook Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235568d9'/%3E%3Cpath d='M9 8h4c2 0 3 1 3 3v13c0-2-1-3-3-3H9zm14 0h-4c-2 0-3 1-3 3v13c0-2 1-3 3-3h4z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  <script src="{{ url_for('static', path='/app.js') }}" defer></script>
+</head>
+{% set active_jobs = state.jobs | selectattr('status', 'in', ['queued', 'running', 'paused']) | list %}
+<body{% if desktop_enabled %} class="studio-desktop"{% endif %} data-job-signature="{% for job in state.jobs %}{{ job.id }}:{{ job.status }}:{{ job.updated_at }}{{ '|' if not loop.last }}{% endfor %}" data-job-active="{{ 'true' if active_jobs | selectattr('status', 'in', ['queued', 'running']) | list else 'false' }}">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+      {% if desktop_enabled %}
+        <nav aria-label="Studio">
+          <a class="nav-item{% if not view %} active{% endif %}" href="/"{% if not view %} aria-current="page"{% endif %}><span>▤</span> Library</a>
+          <a class="nav-item{% if view == 'queue' %} active{% endif %}" href="/desktop/queue"{% if view == 'queue' %} aria-current="page"{% endif %}><span>◷</span> Processing Queue{% if active_jobs %}<b class="count">{{ active_jobs | length }}</b>{% endif %}</a>
+          <a class="nav-item{% if view == 'settings' %} active{% endif %}" href="/desktop/settings"{% if view == 'settings' %} aria-current="page"{% endif %}><span>⚙︎</span> Settings</a>
+          <a class="nav-item new-book{% if view == 'new' %} active{% endif %}" href="/desktop/new"{% if view == 'new' %} aria-current="page"{% endif %}><span>＋</span> New book</a>
+        </nav>
+      {% else %}
+        <button class="nav-item active" data-panel="library"><span>▤</span> Library</button>
+        <button class="nav-item" data-panel="queue"><span>◷</span> Processing Queue{% if active_jobs %}<b class="count">{{ active_jobs | length }}</b>{% endif %}</button>
+        <button class="nav-item" data-panel="settings"><span>⚙︎</span> Settings</button>
+      {% endif %}
+
+      <div id="library-panel" class="side-panel">
+        <div class="side-label">Publications</div>
+        {% for item in state.publications %}
+          <a class="book-row {% if publication and publication.id == item.id %}selected{% endif %}" href="/?publication_id={{ item.id }}">
+            <span class="cover">{{ item.title[:1] }}</span>
+            <span><strong>{{ item.title }}</strong><small>{{ item.authors | join(', ') }}</small></span>
+          </a>
+        {% else %}
+          <p class="empty-side">No publications yet.</p>
+        {% endfor %}
+      </div>
+
+      <div class="import-zone" id="drop-zone" tabindex="0" role="button" aria-label="Import publication">
+        <span>＋</span><strong>Import publication</strong><small>Drop JATS XML or EPUB</small>
+      </div>
+      <form id="import-form" action="/import" method="post" enctype="multipart/form-data" hidden>
+        <input id="source-input" type="file" name="source" accept=".xml,.jats,.epub" required>
+        <input id="visual-input" type="file" name="visual_reference" accept=".pdf">
+        <input type="checkbox" name="fetch_assets" value="true" checked>
+      </form>
+    </aside>
+
+    <main class="workspace">
+      {% block workspace %}{% endblock %}
+    </main>
+
+    <aside class="inspector" id="inspector">
+      {% if view != 'queue' %}
+      <section id="queue-panel">
+        <div class="inspector-heading"><h2>Processing</h2><span class="live-dot"></span></div>
+        {% for job in state.jobs[:8] %}
+          {{ job_card(job) }}
+        {% else %}<p class="empty-side">No processing activity yet.</p>{% endfor %}
+      </section>
+      {% endif %}
+
+      {% if not desktop_enabled %}
+      <section class="settings-panel" id="settings-panel">
+        <div class="inspector-heading"><h2>Settings</h2></div>
+        <dl>
+          <dt>Editorial</dt><dd>{{ state.providers.editorial.provider_id }} · {{ state.providers.editorial.models | join(', ') }}</dd>
+          <dt>Speech</dt><dd>{{ state.providers.speech.provider_id }} · {{ state.providers.speech.models | join(', ') }}</dd>
+          <dt>External budget</dt><dd>${{ '%.2f' | format(state.budget.limit_usd) }}</dd>
+          <dt>Paid providers</dt><dd>{{ 'Enabled' if state.budget.paid_enabled else 'Disabled' }}</dd>
+        </dl>
+        <p class="safety-note">Studio synthesis uses a local voice. Google Cloud rendering is available through the CLI.</p>
+      </section>
+      {% endif %}
+
+      <section class="activity-panel">
+        <div class="inspector-heading"><h2>Activity</h2></div>
+        {% for item in state.activity[:10] %}
+          <div class="activity-row"><i class="{{ item.level }}"></i><div><p>{{ item.message }}</p><small>{{ item.created_at[:16] | replace('T', ' ') }}</small></div></div>
+        {% else %}<p class="empty-side">Activity will appear here.</p>{% endfor %}
+      </section>
+    </aside>
+  </div>
+</body>
+</html>
