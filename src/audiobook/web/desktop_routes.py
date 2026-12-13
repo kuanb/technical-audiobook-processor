@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from audiobook import __version__
+from audiobook.domain.chapters import reorderable_chapters
 from audiobook.domain.models import Publication, Section
 from audiobook.domain.titles import clean_source_title
 from audiobook.orchestration.audio_status import audio_status
@@ -97,11 +98,17 @@ def book_workflow(
         if chapter
         else book_ready
     )
+    chapters = reorderable_chapters(publication.sections)
+    project = collection_project(service.config.workspace, publication.id)
+    learning_order = project.get("learning_order") if project else None
+    chapter_ids = tuple(section.id for section in chapters)
     workflow = {
         "chapter_count": len(sections),
-        "can_reorder_chapters": sum(item.level == 1 for item in publication.sections) > 1,
-        "can_manage_sources": collection_project(service.config.workspace, publication.id)
-        is not None,
+        "can_reorder_chapters": len(chapters) > 1,
+        "can_manage_sources": project is not None,
+        "learning_module": learning_order is not None,
+        "learning_sequence_changed": learning_order is not None
+        and tuple(learning_order) != chapter_ids,
         "prepared_count": prepared_count,
         "book_ready": book_ready,
         "render_ready": ready,
@@ -430,7 +437,7 @@ def desktop_routes(
     @router.get("/books/{publication_id}/chapter-order")
     def chapter_order(request: Request, publication_id: str, saved: bool = False, error: str = ""):
         publication = publication_for(publication_id)
-        chapters = [section for section in publication.sections if section.level == 1]
+        chapters = reorderable_chapters(publication.sections)
         return page(
             request,
             "chapter_order",
@@ -515,12 +522,15 @@ def desktop_routes(
         brief: str = Form(""),
         edition: Edition | None = Form(None),
         cloud_draft: bool = Form(False),
+        learning_order: Literal["suggested", "uploaded"] = Form("suggested"),
         max_draft_cost: float = Form(0),
     ):
         edition = edition or ("summary" if cloud_draft else "original")
         try:
             if len(brief) > 10_000 or len(title) > 250 or len(author) > 250:
                 raise ValueError("Shorten the title, author, or listening brief.")
+            if edition == "learning" and kind != "collection":
+                raise ValueError("Choose Collection of readings to create a learning module.")
             provider = None
             budget = None
             if edition != "original":
@@ -555,6 +565,8 @@ def desktop_routes(
                     sources=tuple(paths),
                     edition=edition,
                     draft_provider=provider,
+                    learning_provider=provider if edition == "learning" else None,
+                    choose_learning_order=learning_order == "suggested",
                     budget=budget,
                     max_draft_cost=max_draft_cost,
                 )
@@ -570,6 +582,7 @@ def desktop_routes(
                 kind=kind,
                 brief=brief,
                 edition=edition,
+                learning_order=learning_order,
                 max_draft_cost=max_draft_cost,
             )
         return redirect("/", publication_id=publication.id)

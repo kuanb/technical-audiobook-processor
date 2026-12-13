@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "technical-audiobook-processor"
-version = "0.2.12"
+version = "0.2.13"
 description = "Local-first, source-faithful technical publication to audiobook pipeline"
 readme = "README.md"
 requires-python = ">=3.12"

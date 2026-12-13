@@ -84,9 +84,15 @@ def assemble_manuscript(
             entries.append(
                 ManuscriptEntry(
                     id=_entry_id(block.id, "source"),
-                    entry_type="source_prose",
+                    entry_type="presenter_prose" if block.presenter_role else "source_prose",
                     source_block_id=block.id,
                     text=block.text,
+                    source_label=(
+                        f"Presenter {block.presenter_role}" if block.presenter_role else None
+                    ),
+                    presenter_next_id=(
+                        block.presenter_next_id if block.presenter_role == "transition" else None
+                    ),
                 )
             )
             continue

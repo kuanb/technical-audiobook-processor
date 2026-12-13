@@ -55,8 +55,12 @@ dropZone?.addEventListener("drop", (event) => {
 const edition = document.querySelector("[data-edition-choice]");
 if (edition) {
   const draftOptions = document.querySelector("[data-draft-options]");
+  const summaryOptions = draftOptions.querySelector("[data-summary-options]");
+  const learningOptions = draftOptions.querySelector("[data-learning-options]");
   const showDraftOptions = () => {
     draftOptions.hidden = edition.value === "original";
+    summaryOptions.hidden = edition.value === "learning";
+    learningOptions.hidden = edition.value !== "learning";
   };
   edition.addEventListener("change", showDraftOptions);
   showDraftOptions();

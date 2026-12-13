@@ -802,3 +802,161 @@ def test_collection_source_changes_and_incremental_audiobook(desktop, monkeypatc
     assert (
         service.load_manuscript(pid, "reading-03").text == "Remove this chapter after generating."
     )
+
+
+def test_learning_module_keeps_original_readings_between_editable_presenter_passages(
+    desktop, monkeypatch
+):
+    from audiobook.packaging.anthology import ReadingPart
+
+    client, service, _ = desktop
+    _sign_in(client)
+    client.post("/desktop/settings", data={"workspace_budget_usd": "1", "openai_key": "test-key"})
+    raw_pdf_text = (
+        "The industry chapter\nPage 1 of 1\nPRINTED FROM OXFORD SCHOLARSHIP ONLINE.\n"
+        "Subscriber: Test; date: 17 June 2020\n"
+        "The industry reading identifies a change in production."
+    )
+    monkeypatch.setattr(
+        "audiobook.orchestration.intake._pdf_parts",
+        lambda *_: (
+            "Industry",
+            (ReadingPart(heading="Page 1", paragraphs=(raw_pdf_text,)),),
+        ),
+    )
+    calls = []
+
+    def module_response(provider, url, payload, headers):
+        assert provider == "openai" and headers == {"Authorization": "Bearer test-key"}
+        assert url.endswith("/v1/responses") and payload["store"] is False
+        assert payload["text"]["format"]["name"] == "learning_module"
+        inputs = json.loads(payload["input"])
+        calls.append(inputs)
+        assert inputs["brief"] == "Compare two research questions."
+        readings = inputs["readings"]
+        original_order = [item["id"] for item in readings]
+        order = original_order[::-1] if inputs["choose_order"] else original_order
+        assert [item["title"] for item in readings] == ["Industry", "Trade"]
+        assert readings[0]["excerpt"] == "The industry reading identifies a change in production."
+        assert "The trade reading considers exports." in readings[1]["excerpt"]
+        assert "EXPORT SOURCES" not in readings[1]["excerpt"]
+        return {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json.dumps(
+                                {
+                                    "reading_order": order,
+                                    "introduction": "Welcome to the learning module.",
+                                    "presenter": [
+                                        {
+                                            "reading_id": key,
+                                            "context": f"Think about the question in {label}.",
+                                            "reflection": f"What would change your answer about {label}?",
+                                            "transition": "Now compare the next reading."
+                                            if key == order[0]
+                                            else "",
+                                        }
+                                        for key, label in zip(
+                                            original_order, ("industry", "trade"), strict=True
+                                        )
+                                    ],
+                                    "closing": "What did comparing these readings help you see?",
+                                }
+                            ),
+                        }
+                    ],
+                }
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 100},
+        }
+
+    monkeypatch.setattr("audiobook.providers.openai_draft.post_json", module_response)
+    data = {
+        "kind": "collection",
+        "title": "Learning unit",
+        "edition": "learning",
+        "brief": "Compare two research questions.",
+        "max_draft_cost": "0.000001",
+    }
+    raw_pdf = b"%PDF mock retained file"
+    files = [
+        ("sources", ("Industry.pdf", raw_pdf, "application/pdf")),
+        (
+            "sources",
+            (
+                "Trade.txt",
+                b"The trade reading considers exports.\n\nGlossary\nTerms: EXPORT SOURCES\nPort: Place of trade.",
+                "text/plain",
+            ),
+        ),
+    ]
+    denied = client.post("/desktop/new", data=data, files=files)
+    assert "draft estimate is USD" in denied.text
+    assert not calls and not service.list_publications()
+
+    data["max_draft_cost"] = "0.08"
+    created = client.post("/desktop/new", data=data, files=files)
+    assert "Presenter introduction" in created.text
+    assert "Welcome to the learning module." in created.text
+    pid = created.url.params["publication_id"]
+    order = [section.id for section in service.load_publication(pid).sections]
+    assert order == ["presenter-introduction", "reading-02", "reading-01", "presenter-closing"]
+    assert service.speech_budget.summary()["total_micros"] == 600
+    assert not any(job["stage"] in {"speech", "book"} for job in service.state()["jobs"])
+
+    trade = service.load_manuscript(pid, "reading-02")
+    assert [(entry.entry_type, entry.text) for entry in trade.entries] == [
+        ("presenter_prose", "Think about the question in trade."),
+        ("source_prose", "The trade reading considers exports."),
+        ("presenter_prose", "What would change your answer about trade?"),
+        ("presenter_prose", "Now compare the next reading."),
+    ]
+    industry = service.load_manuscript(pid, "reading-01")
+    assert [entry.text for entry in industry.entries] == [
+        "Think about the question in industry.",
+        "The industry reading identifies a change in production.",
+        "What would change your answer about industry?",
+    ]
+    assert "The industry reading identifies a change in production." in " ".join(
+        clip.request.text for clip in service.plan_synthesis(pid, "reading-01").clips
+    )
+    route = f"/desktop/books/{pid}"
+    response = client.get(f"{route}/sections/reading-01/source-pdf")
+    assert response.content == raw_pdf
+    edit = trade.entries[0]
+    service.update_entry(pid, trade.section_id, edit.id, "My own teaching question.")
+    service.prepare(pid, trade.section_id)
+    assert service.load_manuscript(pid, trade.section_id).text.startswith(
+        "My own teaching question."
+    )
+
+    moved = client.post(
+        f"{route}/chapter-order/reading-01", data={"neighbor_id": "reading-02", "direction": "up"}
+    )
+    assert "Chapter order saved." in moved.text
+    assert "The reading sequence has changed." in client.get(f"/?publication_id={pid}").text
+    assert (
+        "Now compare the next reading." not in service.load_manuscript(pid, trade.section_id).text
+    )
+    sources = client.get(f"{route}/sources")
+    assert (
+        "Remove Trade" in sources.text and "Remove Learning module introduction" not in sources.text
+    )
+    assert client.post(
+        f"{route}/sources", files={"sources": ("Methods.txt", b"A new source.", "text/plain")}
+    ).is_success
+    assert service.load_publication(pid).sections[-1].id == "presenter-closing"
+    assert len(calls) == 1
+
+    uploaded = client.post("/desktop/new", data={**data, "learning_order": "uploaded"}, files=files)
+    uploaded_id = uploaded.url.params["publication_id"]
+    assert [section.id for section in service.load_publication(uploaded_id).sections][1:3] == [
+        "reading-01",
+        "reading-02",
+    ]
+    assert len(calls) == 2 and calls[1]["choose_order"] is False

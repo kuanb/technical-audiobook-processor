@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from audiobook.config import AppConfig
-from audiobook.domain.chapters import reorder_sections
+from audiobook.domain.chapters import reorder_sections, reorderable_chapters
 from audiobook.domain.models import (
     Diagnostic,
     FigureBlock,
@@ -207,7 +207,7 @@ class ApplicationService:
         self, publication_id: str, chapter_id: str, neighbor_id: str, step: int
     ) -> None:
         publication = self.load_publication(publication_id)
-        chapters = tuple(section.id for section in publication.sections if section.level == 1)
+        chapters = tuple(section.id for section in reorderable_chapters(publication.sections))
         self.store.move_chapter(publication.id, chapters, chapter_id, neighbor_id, step)
 
     def rename_chapter(self, publication_id: str, section_id: str, title: str) -> None:
@@ -261,8 +261,22 @@ class ApplicationService:
         return source_cleanup(ir_path, tuple(sorted(sources))).get(section_id, {})
 
     def _checked_manuscript(self, manuscript: NarrationManuscript) -> NarrationManuscript:
-        return narration_after_cleanup(
+        manuscript = narration_after_cleanup(
             manuscript, self.manuscript_cleanup(manuscript.publication_id, manuscript.section_id)
+        )
+        if not any(entry.presenter_next_id for entry in manuscript.entries):
+            return manuscript
+        publication = self.load_publication(manuscript.publication_id)
+        chapters = tuple(section.id for section in reorderable_chapters(publication.sections))
+        following = dict(zip(chapters[:-1], chapters[1:], strict=True)).get(manuscript.section_id)
+        return manuscript.model_copy(
+            update={
+                "entries": [
+                    entry
+                    for entry in manuscript.entries
+                    if not entry.presenter_next_id or entry.presenter_next_id == following
+                ]
+            }
         )
 
     def load_manuscript(self, publication_id: str, section_id: str) -> NarrationManuscript | None:

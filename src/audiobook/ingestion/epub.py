@@ -322,6 +322,19 @@ def ingest_epub(path: Path) -> Publication:
                                 raw_xml=raw_xml,
                                 text=text,
                                 references=_references(node, href, section_ids),
+                                presenter_role=(
+                                    role
+                                    if (role := node.get("data-audiobook-presenter"))
+                                    in {
+                                        "introduction",
+                                        "context",
+                                        "reflection",
+                                        "transition",
+                                        "closing",
+                                    }
+                                    else None
+                                ),
+                                presenter_next_id=node.get("data-audiobook-next"),
                             )
                         )
                 elif tag in {"figure", "img"}:

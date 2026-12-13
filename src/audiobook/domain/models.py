@@ -56,11 +56,16 @@ class HeadingBlock(BlockBase):
     text: str
 
 
+PresenterRole = Literal["introduction", "context", "reflection", "transition", "closing"]
+
+
 class ParagraphBlock(BlockBase):
     kind: Literal["paragraph"] = "paragraph"
     text: str
     references: tuple[CrossReference, ...] = ()
     inline_equations: tuple[InlineEquation, ...] = ()
+    presenter_role: PresenterRole | None = None
+    presenter_next_id: str | None = None
 
 
 class FigureBlock(BlockBase):
@@ -196,12 +201,13 @@ class EditorialReplacement(BaseModel):
 class ManuscriptEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
-    entry_type: Literal["source_prose", "editorial_replacement"]
+    entry_type: Literal["source_prose", "editorial_replacement", "presenter_prose"]
     source_block_id: str
     text: str
     source_label: str | None = None
     replacement_id: str | None = None
     edited: bool = False
+    presenter_next_id: str | None = None
 
 
 class NarrationManuscript(BaseModel):

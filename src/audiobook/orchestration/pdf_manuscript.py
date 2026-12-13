@@ -60,7 +60,11 @@ def section_cleanup(
 ) -> dict[str, tuple[str, str]]:
     if pdf:
         return section_pdf_cleanup(section)
-    paragraphs = [block for block in section.blocks if isinstance(block, ParagraphBlock)]
+    paragraphs = [
+        block
+        for block in section.blocks
+        if isinstance(block, ParagraphBlock) and not block.presenter_role
+    ]
     if omit:
         return {block.id: (block.text, "") for block in paragraphs}
     for index, block in enumerate(section.blocks):
@@ -73,7 +77,7 @@ def section_cleanup(
             return {
                 part.id: (part.text, "")
                 for part in section.blocks[index + 1 :]
-                if isinstance(part, ParagraphBlock)
+                if isinstance(part, ParagraphBlock) and not part.presenter_role
             }
     lines = [
         [line.strip() for line in _extracted_text(block).splitlines() if line.strip()]
@@ -96,7 +100,7 @@ def section_pdf_cleanup(section: Section) -> dict[str, tuple[str, str]]:
         if isinstance(block, HeadingBlock) and block.level == 2:
             if re.fullmatch(r"Page \d+", block.text):
                 pages.append([])
-        elif pages and isinstance(block, ParagraphBlock):
+        elif pages and isinstance(block, ParagraphBlock) and not block.presenter_role:
             pages[-1].append(block)
     cleaned = clean_pdf_pages(
         tuple(tuple(_extracted_text(block) for block in page) for page in pages)

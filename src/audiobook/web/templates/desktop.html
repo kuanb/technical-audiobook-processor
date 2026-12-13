@@ -23,7 +23,7 @@
         </section>
         <section class="setup-card">
           <h2>OpenAI drafts</h2>
-          <p>Save a key to draft summaries from your sources and listening brief.</p>
+          <p>Save a key to draft summaries or presenter scripts from your sources and listening brief.</p>
           <label>OpenAI API key
             <input name="openai_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.openai else 'Paste your key' }}">
           </label>
@@ -77,11 +77,21 @@
               <option value="original"{% if not edition or edition == 'original' %} selected{% endif %}>Original text</option>
               <option value="summary"{% if edition == 'summary' %} selected{% endif %}>OpenAI summary</option>
               <option value="both"{% if edition == 'both' %} selected{% endif %}>Both original text and OpenAI summary</option>
+              <option value="learning"{% if edition == 'learning' %} selected{% endif %}>Learning module with an AI presenter</option>
             </select>
           </label>
           <p class="hint">Both creates two books with separate manuscripts and audio exports.</p>
           <div data-draft-options>
-            <p>The summary sends the extracted prose and your listening brief to OpenAI.</p>
+            <p data-summary-options>The summary sends the extracted prose and your listening brief to OpenAI.</p>
+            <div data-learning-options>
+              <p>Use a collection of readings. OpenAI drafts an introduction, context, reflections, and transitions from excerpts and your listening brief. Studio reads the cleaned original articles between the presenter passages.</p>
+              <label>Reading order
+                <select name="learning_order">
+                  <option value="suggested"{% if learning_order != 'uploaded' %} selected{% endif %}>Let AI suggest the order</option>
+                  <option value="uploaded"{% if learning_order == 'uploaded' %} selected{% endif %}>Keep upload order</option>
+                </select>
+              </label>
+            </div>
             <label>Draft run limit (USD)
               <input inputmode="decimal" type="number" name="max_draft_cost" min="0" step="0.000001" value="{{ max_draft_cost|default(0) }}">
             </label>
