@@ -1,5 +1,13 @@
 # Technical Audiobook Processor
 
+## Mac app
+
+Download Audiobook Studio for Apple silicon from the [project page](https://kuanbutts.com/technical-audiobook-processor/). The app bundles the local processing server and audio tools. It uses macOS 13 or later. In **File → Open Library Folder**, select an existing workspace to see your books and renders. **New book** accepts a collection, a structured paper, or a DRM-free book. A listening brief can guide optional OpenAI collection drafts from supplied text. **Book & exports** prepares and renders the full book and manages the resulting M4B files.
+
+The local Mac voice works without API keys. Add an OpenAI API key for drafts or a restricted Google Cloud Text-to-Speech API key for Chirp in **Settings**. Keys go into Mac Keychain. Set a cumulative workspace budget and approve a separate positive limit for each cloud run. Source files and audio remain in the selected library folder.
+
+To build the local app, use an Apple silicon Python 3.12 environment with `pip install '.[desktop]'`. Run `bash macos/build-media.sh /path/to/build` and then `bash macos/build-app.sh /path/to/venv/bin/python /path/to/build` on the same architecture. For a Developer ID build, set `CODESIGN_IDENTITY` and submit the result for notarization before distributing it. The preview build uses ad-hoc signing.
+
 A local-first application that turns authorized, DRM-free technical publications into faithful, editable narration and chapter audio. It preserves source prose and separately adapts figures, tables, equations, pseudocode, notes and citations for listening.
 
 The first vertical slice uses the open-access PLOS ONE article “Time-varying vehicle routing problem with flexible path and traffic congestion,” especially Section 3.2, “Path flexibility.” PLOS JATS XML is the preferred structured source; the PDF remains a visual reference.

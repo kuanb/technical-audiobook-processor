@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
@@ -14,6 +15,8 @@ from fastapi.templating import Jinja2Templates
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.ingestion.epub import read_epub_image
 from audiobook.orchestration.service import ApplicationService
+from audiobook.web.desktop_routes import desktop_routes
+from audiobook.web.desktop_settings import DesktopSettings
 
 
 def _verified_render_path(export_dir: Path, output_path: str) -> Path | None:
@@ -31,7 +34,12 @@ def _studio_redirect(**parameters: str) -> RedirectResponse:
     return RedirectResponse(f"/?{urlencode(parameters)}", status_code=303)
 
 
-def create_app(service: ApplicationService) -> FastAPI:
+def create_app(
+    service: ApplicationService,
+    *,
+    desktop_token: str | None = None,
+    keychain: Path | None = None,
+) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
 
@@ -42,6 +50,34 @@ def create_app(service: ApplicationService) -> FastAPI:
 
     app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=package_dir / "static"), name="static")
+    desktop_enabled = bool(desktop_token and keychain)
+    if desktop_token and keychain:
+        app.include_router(
+            desktop_routes(service, DesktopSettings(service.config.workspace, keychain), templates)
+        )
+
+        @app.middleware("http")
+        async def desktop_session(request: Request, call_next):
+            if request.url.hostname != "127.0.0.1":
+                return Response(status_code=421)
+            if request.url.path == "/desktop/session":
+                token = request.query_params.get("token", "").encode()
+                if request.method != "GET" or not compare_digest(token, desktop_token.encode()):
+                    return Response(status_code=403)
+                response = _studio_redirect()
+                response.set_cookie(
+                    "audiobook_desktop", desktop_token, httponly=True, samesite="strict"
+                )
+                response.headers["Referrer-Policy"] = "no-referrer"
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            cookie = request.cookies.get("audiobook_desktop", "").encode()
+            origin = request.headers.get("origin")
+            if not compare_digest(cookie, desktop_token.encode()) or (
+                origin and origin != str(request.base_url).rstrip("/")
+            ):
+                return Response(status_code=403)
+            return await call_next(request)
 
     def export_directory(publication_id: str, section_id: str, render: str | None) -> Path:
         try:
@@ -118,6 +154,7 @@ def create_app(service: ApplicationService) -> FastAPI:
                 "guide_ready": guide_ready,
                 "alternate_renders": alternate_renders,
                 "error": error,
+                "desktop_enabled": desktop_enabled,
             },
         )
 

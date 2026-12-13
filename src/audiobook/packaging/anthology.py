@@ -30,7 +30,7 @@ class Reading(ManifestModel):
     title: Text
     author: Text
     date: Text
-    source_url: HttpUrl
+    source_url: HttpUrl | None = None
     access: Text
     coverage: Text
     rights: Text
@@ -137,10 +137,15 @@ def _source_notes(manifest: AnthologyManifest) -> str:
             if part.source_url
         )
         citations = f"<ol>{parts}</ol>" if parts else ""
+        canonical = (
+            f"<p>{_link(str(reading.source_url), 'Canonical source')}</p>"
+            if reading.source_url
+            else ""
+        )
         notes.append(
             f"""<section id="{reading.id}"><h2>{escape(reading.title)}</h2>
             <p>{escape(reading.author)} · {escape(reading.date)} · {escape(reading.mode)}</p>
-            <p>{_link(str(reading.source_url), "Canonical source")}</p>
+            {canonical}
             {_paragraphs((reading.access, reading.coverage, reading.rights))}
             {citations}</section>"""
         )

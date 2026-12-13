@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import fcntl
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from typing import TypeVar
 from uuid import uuid4
 
 from audiobook.orchestration.store import StateStore
 from audiobook.providers.contracts import (
+    DraftResult,
     ProviderError,
     ProviderErrorCode,
     SpeechProvider,
@@ -17,6 +19,7 @@ from audiobook.providers.contracts import (
 )
 
 MICROS_PER_USD = 1_000_000
+PaidResult = TypeVar("PaidResult", SpeechResult, DraftResult)
 
 
 def _micros(amount: float, *, rounding: str = ROUND_CEILING) -> int:
@@ -120,7 +123,16 @@ class SpeechReservation:
         self.workspace_limit = workspace_limit
 
     def synthesize(self, provider: SpeechProvider, request: SpeechRequest) -> SpeechResult:
-        keys = (self.batch_id, request.request_id, provider.capabilities.provider_id)
+        return self.submit(
+            provider.capabilities.provider_id,
+            request.request_id,
+            lambda: provider.synthesize(request),
+        )
+
+    def submit(
+        self, provider_id: str, request_id: str, operation: Callable[[], PaidResult]
+    ) -> PaidResult:
+        keys = (self.batch_id, request_id, provider_id)
         with self.store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             _check_limit(_total(connection, self.batch_id), self.run_limit, "run")
@@ -133,7 +145,7 @@ class SpeechReservation:
             if updated.rowcount != 1:
                 raise ValueError("This paid request has no unused reservation")
 
-        result = provider.synthesize(request)
+        result = operation()
 
         actual = result.usage.cost_usd
         with self.store.connect() as connection:

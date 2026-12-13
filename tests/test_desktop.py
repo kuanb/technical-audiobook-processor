@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import base64
+import io
+import shutil
+import wave
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from audiobook.config import AppConfig
+from audiobook.orchestration import ApplicationService
+from audiobook.providers.contracts import DraftRequest, SpeechRequest
+from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
+from audiobook.providers.openai_draft import OpenAIDraftProvider
+from audiobook.providers.registry import ProviderConfig
+from audiobook.web import create_app
+from audiobook.web.desktop_settings import DesktopSettings
+
+
+@pytest.fixture
+def desktop(tmp_path, monkeypatch):
+    values = {}
+
+    def keychain(_settings, action, name, value=""):
+        if action == "write":
+            values[name] = value
+        elif action == "delete":
+            values.pop(name, None)
+        return values.get(name)
+
+    monkeypatch.setattr(DesktopSettings, "_credential", keychain)
+    service = ApplicationService(
+        AppConfig(workspace=tmp_path, providers=ProviderConfig(speech="mock"))
+    )
+    app = create_app(service, desktop_token="test-desktop-token", keychain=tmp_path / "helper")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        yield client, service, values
+
+
+def _sign_in(client):
+    response = client.get("/desktop/session?token=test-desktop-token")
+    assert response.status_code == 200
+    assert "HttpOnly" in response.history[0].headers["set-cookie"]
+    assert "SameSite=strict" in response.history[0].headers["set-cookie"]
+
+
+def test_desktop_settings_require_a_local_session_and_never_echo_keys(desktop):
+    client, service, values = desktop
+    assert client.get("/desktop/settings").status_code == 403
+    assert client.get("/desktop/session?token=wrong").status_code == 403
+    _sign_in(client)
+    assert client.get("/desktop/settings", headers={"Host": "example.org"}).status_code == 421
+    response = client.post(
+        "/desktop/settings",
+        headers={"Origin": "https://example.org"},
+        data={"workspace_budget_usd": "10", "openai_key": "denied"},
+    )
+    assert response.status_code == 403 and not values
+    response = client.post(
+        "/desktop/settings",
+        data={"workspace_budget_usd": "10", "openai_key": "example-only"},
+    )
+    assert response.status_code == 200 and "Settings saved." in response.text
+    assert values == {"openai": "example-only"}
+    assert "example-only" not in response.text
+    assert "example-only" not in (service.config.workspace / "desktop-settings.json").read_text()
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Requires media tools"
+)
+def test_desktop_collection_renders_a_local_chaptered_book(desktop):
+    client, service, _ = desktop
+    _sign_in(client)
+    response = client.post(
+        "/desktop/new",
+        data={
+            "kind": "collection",
+            "title": "Test collection",
+            "brief": "Keep the prose together.",
+        },
+        files=[
+            ("sources", ("First.txt", b"First chapter prose.", "text/plain")),
+            ("sources", ("Second.txt", b"Second chapter prose.", "text/plain")),
+        ],
+    )
+    assert response.status_code == 200 and "Test collection" in response.text
+    publication_id = service.list_publications()[0]["id"]
+    publication = service.load_publication(publication_id)
+    assert [section.title for section in publication.sections] == ["First", "Second"]
+    assert service.load_manuscript(publication_id, "reading-01").text == "First chapter prose."
+    base = f"/desktop/books/{publication_id}"
+    assert "2 of 2 chapters prepared" in client.get(base).text
+    denied = client.post(f"{base}/render", data={"voice": "cloud", "run_limit": "1"})
+    assert "workspace budget" in denied.text
+    response = client.post(f"{base}/render", data={"voice": "local"})
+    assert response.status_code == 200
+    job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
+    assert job["status"] == "completed", job["error"]
+    export = Path(job["output_path"]).parent.name
+    manifest = client.get(f"{base}/{export}/chapters.json").json()
+    assert [chapter["section_id"] for chapter in manifest["chapters"]] == [
+        "reading-01",
+        "reading-02",
+    ]
+    audio = client.get(f"{base}/{export}/audiobook.m4b", headers={"Range": "bytes=0-255"})
+    assert audio.status_code == 206 and len(audio.content) == 256
+    assert service.speech_budget.summary()["total_micros"] == 0
+
+
+def test_google_key_adapter_uses_authenticated_rest_and_saves_audio(tmp_path, monkeypatch):
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as audio:
+        audio.setparams((1, 2, 24_000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\x00\x00" * 2_400)
+
+    def response(provider, url, payload, headers):
+        assert (provider, url) == (
+            "google",
+            "https://texttospeech.googleapis.com/v1/text:synthesize",
+        )
+        assert headers == {"x-goog-api-key": "test-key"}
+        assert payload["input"]["text"] == "Preview"
+        assert payload["voice"]["name"] == DEFAULT_VOICE
+        return {"audioContent": base64.b64encode(wav.getvalue()).decode()}
+
+    monkeypatch.setattr("audiobook.providers.google_tts.post_json", response)
+    path = tmp_path / "output.wav"
+    result = GoogleCloudSpeechProvider("test-key").synthesize(
+        SpeechRequest(request_id="preview", text="Preview", voice=DEFAULT_VOICE, output_path=path)
+    )
+    assert result.duration_seconds == 0.1
+    assert path.read_bytes() == wav.getvalue()
+
+
+def test_openai_drafts_obey_manual_opt_in_and_usage_is_reconciled(desktop, monkeypatch):
+    client, service, _ = desktop
+    _sign_in(client)
+    client.post("/desktop/settings", data={"workspace_budget_usd": "1", "openai_key": "test-key"})
+    calls = []
+
+    def response(provider, url, payload, headers):
+        assert (provider, url) == ("openai", "https://api.openai.com/v1/responses")
+        assert headers == {"Authorization": "Bearer test-key"}
+        assert payload["store"] is False
+        assert "Keep the summary faithful." in payload["input"]
+        assert "Source prose stays separate." in payload["input"]
+        calls.append(payload)
+        return {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {"type": "output_text", "text": '{"paragraphs":["Reviewed draft."]}'}
+                    ],
+                }
+            ],
+            "usage": {"input_tokens": 55, "output_tokens": 9},
+        }
+
+    monkeypatch.setattr("audiobook.providers.openai_draft.post_json", response)
+    data = {
+        "kind": "collection",
+        "title": "Draft",
+        "brief": "Keep the summary faithful.",
+        "cloud_draft": "true",
+        "max_draft_cost": "0.00001",
+    }
+    files = {"sources": ("Reading.txt", b"Source prose stays separate.", "text/plain")}
+    assert "estimate is USD" in client.post("/desktop/new", data=data, files=files).text
+    assert not calls
+    estimate = (
+        OpenAIDraftProvider("unused")
+        .estimate_cost(
+            DraftRequest(
+                request_id="1",
+                brief=data["brief"],
+                source_label="Reading",
+                source_text="Source prose stays separate.",
+            )
+        )
+        .amount
+    )
+    assert estimate < 0.03
+    data["max_draft_cost"] = "0.04"
+    rendered = client.post("/desktop/new", data=data, files=files)
+    assert rendered.status_code == 200 and "Reviewed draft." in rendered.text
+    assert len(calls) == 1
+    assert service.speech_budget.summary()["total_micros"] == 100

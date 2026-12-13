@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import io
 import re
 import wave
@@ -15,6 +17,7 @@ from audiobook.providers.contracts import (
     SpeechRequest,
     SpeechResult,
 )
+from audiobook.providers.http import post_json
 
 MODEL_ID = "Chirp3-HD"
 DEFAULT_VOICE = "en-US-Chirp3-HD-Kore"
@@ -24,6 +27,9 @@ VOICE_NAME = re.compile(r"(?P<locale>[a-z]{2,3}-[A-Z]{2})-Chirp3-HD-[A-Za-z]+")
 
 
 class GoogleCloudSpeechProvider:
+    def __init__(self, api_key: str | None = None) -> None:
+        self._api_key = api_key
+
     @property
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -63,6 +69,47 @@ class GoogleCloudSpeechProvider:
         estimate = self.estimate_cost(request)
         output = request.output_path
         output.parent.mkdir(parents=True, exist_ok=True)
+        data = self._with_key(request, self._api_key) if self._api_key else self._with_adc(request)
+        duration = _wav_duration(data)
+        with NamedTemporaryFile(dir=output.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            try:
+                temporary.write(data)
+                temporary.close()
+                temporary_path.replace(output)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+
+        return SpeechResult(
+            request_id=request.request_id,
+            audio_path=output,
+            duration_seconds=duration,
+            provider_id=self.capabilities.provider_id,
+            model_id=MODEL_ID,
+            usage=ProviderUsage(input_units=estimate.estimated_units, cost_usd=None),
+        )
+
+    @staticmethod
+    def _with_key(request: SpeechRequest, key: str) -> bytes:
+        response = post_json(
+            "google",
+            "https://texttospeech.googleapis.com/v1/text:synthesize",
+            {
+                "input": {"text": request.text},
+                "voice": {"languageCode": request.locale, "name": request.voice},
+                "audioConfig": {"audioEncoding": "LINEAR16", "speakingRate": request.speaking_rate},
+            },
+            {"x-goog-api-key": key},
+        )
+        try:
+            return base64.b64decode(response["audioContent"], validate=True)
+        except (KeyError, ValueError, TypeError, binascii.Error):
+            raise _error(
+                "Google Cloud returned invalid audio", ProviderErrorCode.PERMANENT
+            ) from None
+
+    @staticmethod
+    def _with_adc(request: SpeechRequest) -> bytes:
         try:
             from google.api_core import exceptions as google_errors
             from google.auth.exceptions import GoogleAuthError
@@ -118,25 +165,7 @@ class GoogleCloudSpeechProvider:
         except google_errors.GoogleAPICallError as exc:
             raise _error("Google Cloud TTS request failed", ProviderErrorCode.PERMANENT) from exc
 
-        data = response.audio_content
-        duration = _wav_duration(data)
-        with NamedTemporaryFile(dir=output.parent, delete=False) as temporary:
-            temporary_path = Path(temporary.name)
-            try:
-                temporary.write(data)
-                temporary.close()
-                temporary_path.replace(output)
-            finally:
-                temporary_path.unlink(missing_ok=True)
-
-        return SpeechResult(
-            request_id=request.request_id,
-            audio_path=output,
-            duration_seconds=duration,
-            provider_id=self.capabilities.provider_id,
-            model_id=MODEL_ID,
-            usage=ProviderUsage(input_units=estimate.estimated_units, cost_usd=None),
-        )
+        return response.audio_content
 
 
 def _error(message: str, code: ProviderErrorCode, *, retryable: bool = False) -> ProviderError:
