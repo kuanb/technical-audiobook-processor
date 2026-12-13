@@ -103,6 +103,17 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         revealItem.target = self
         file.submenu = fileMenu
         bar.addItem(file)
+
+        let edit = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.submenu = editMenu
+        bar.addItem(edit)
+
         let view = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Back", action: #selector(goBack), keyEquivalent: "[").target = self
