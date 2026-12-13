@@ -157,6 +157,15 @@ class StateStore:
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         now = _now()
         with self.connect() as connection:
+            if stage == "book":
+                connection.execute("BEGIN IMMEDIATE")
+                active = connection.execute(
+                    """SELECT 1 FROM jobs WHERE publication_id = ? AND stage = 'book'
+                    AND status IN ('queued', 'running') LIMIT 1""",
+                    (publication_id,),
+                ).fetchone()
+                if active:
+                    raise ValueError("An audiobook is already being generated for this book.")
             connection.execute(
                 """INSERT INTO jobs(
                     id,publication_id,section_id,stage,status,progress,message,created_at,
@@ -227,7 +236,10 @@ class StateStore:
     def list_jobs(self, limit: int = 30) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)
+                """SELECT * FROM jobs WHERE status IN ('queued', 'running', 'paused')
+                OR id IN (SELECT id FROM jobs ORDER BY updated_at DESC LIMIT ?)
+                ORDER BY updated_at DESC""",
+                (limit,),
             ).fetchall()
         jobs = [dict(row) for row in rows]
         for job in jobs:

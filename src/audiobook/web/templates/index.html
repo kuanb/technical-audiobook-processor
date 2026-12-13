@@ -1,68 +1,16 @@
-{% from "player_controls.html" import playback_speed, speech_model %}
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% if publication %}{{ publication.metadata.title }} · {% endif %}Audiobook Studio</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235568d9'/%3E%3Cpath d='M9 8h4c2 0 3 1 3 3v13c0-2-1-3-3-3H9zm14 0h-4c-2 0-3 1-3 3v13c0-2 1-3 3-3h4z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
-  <script src="{{ url_for('static', path='/app.js') }}" defer></script>
-</head>
-<body>
-  <div class="app-shell">
-    <aside class="sidebar">
-      <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
-      <button class="nav-item active" data-panel="library"><span>▤</span> Library</button>
-      <button class="nav-item" data-panel="queue"><span>◷</span> Processing Queue
-        {% set active_jobs = state.jobs | selectattr('status', 'in', ['queued', 'running', 'paused']) | list %}
-        {% if active_jobs %}<b class="count">{{ active_jobs | length }}</b>{% endif %}
-      </button>
-      {% if desktop_enabled %}
-        <a class="nav-item" href="/desktop/settings"><span>⚙︎</span> Settings</a>
-        <a class="nav-item new-book" href="/desktop/new"><span>＋</span> New book</a>
-      {% else %}
-        <button class="nav-item" data-panel="settings"><span>⚙︎</span> Settings</button>
-      {% endif %}
-
-      <div id="library-panel" class="side-panel">
-        <div class="side-label">Publications</div>
-        {% for item in state.publications %}
-          <a class="book-row {% if publication and publication.id == item.id %}selected{% endif %}" href="/?publication_id={{ item.id }}">
-            <span class="cover">{{ item.title[:1] }}</span>
-            <span><strong>{{ item.title }}</strong><small>{{ item.authors | join(', ') }}</small></span>
-          </a>
-        {% else %}
-          <p class="empty-side">No publications yet.</p>
-        {% endfor %}
-      </div>
-
-      <div class="import-zone" id="drop-zone" tabindex="0" role="button" aria-label="Import publication">
-        <span>＋</span><strong>Import publication</strong><small>Drop JATS XML or EPUB</small>
-      </div>
-      <form id="import-form" action="/import" method="post" enctype="multipart/form-data" hidden>
-        <input id="source-input" type="file" name="source" accept=".xml,.jats,.epub" required>
-        <input id="visual-input" type="file" name="visual_reference" accept=".pdf">
-        <input type="checkbox" name="fetch_assets" value="true" checked>
-      </form>
-    </aside>
-
-    <main class="workspace">
+{% extends "studio_shell.html" %}
+{% from "book_controls.html" import chapter_picker %}
+{% block workspace %}
       <header class="toolbar">
         <div class="breadcrumbs"><span>Library</span><b>›</b><span>{{ publication.metadata.title if publication else 'Welcome' }}</span></div>
         <div class="toolbar-actions">
-          {% if publication and section %}
-            {% if desktop_enabled %}<a class="button secondary" href="/desktop/books/{{ publication.id }}">Book &amp; exports</a>{% endif %}
+          {% if publication and section and not desktop_enabled %}
             <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/prepare" method="post">
               <button class="button secondary">Prepare manuscript</button>
             </form>
-            {% if desktop_enabled %}
-              <a class="button primary" href="/desktop/sections/{{ publication.id }}/{{ section.id }}/render">▶ Generate audio…</a>
-            {% else %}
-              <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/synthesize" method="post">
-                <button class="button primary">▶ Generate audio</button>
-              </form>
-            {% endif %}
+            <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/synthesize" method="post">
+              <button class="button primary">▶ Generate audio</button>
+            </form>
           {% endif %}
         </div>
       </header>
@@ -90,13 +38,46 @@
           </div>
         </section>
 
-        <nav class="section-strip" aria-label="Publication sections">
+        {% set book_query = 'publication_id=' ~ (publication.id | urlencode) ~ ('&section_id=' ~ (section.id | urlencode) if section else '') %}
+        {% if desktop_enabled %}
+          <nav class="book-steps" aria-label="Book workflow">
+            <ol>
+              {% for id, label in [('review', 'Review manuscript'), ('audio', 'Generate audio'), ('export', 'Export')] %}
+                <li><a href="/?{{ book_query }}&amp;step={{ id }}"{% if step == id %} aria-current="step"{% endif %}><span class="step-number" aria-hidden="true">{{ loop.index }}</span>{{ label }}</a></li>
+              {% endfor %}
+            </ol>
+          </nav>
+        {% endif %}
+
+        {% if desktop_enabled and step != 'review' %}
+          {% include "book_workflow.html" %}
+        {% else %}
+          {% if desktop_enabled %}
+            <section class="workflow-content review-controls" aria-labelledby="review-title">
+              <header class="view-heading">
+                <h2 id="review-title">Review manuscript</h2>
+                <p class="hint">{{ prepared_count }} of {{ chapter_count }} chapters prepared. Review the narration and save your edits before generating audio.</p>
+              </header>
+              <div class="workflow-actions">
+                {% if not book_ready and chapter_count %}
+                  <form action="/desktop/books/{{ publication.id }}/prepare" method="post" data-busy="Preparing chapters…">
+                    <input type="hidden" name="section_id" value="{{ section.id if section else '' }}">
+                    <button class="button primary">{{ 'Prepare all chapters' if chapter_count > 1 else 'Prepare manuscript' }}</button>
+                  </form>
+                {% endif %}
+                {% if book_ready or manuscript %}<a class="button {{ 'primary' if book_ready else 'secondary' }}" href="/?{{ book_query }}&amp;step=audio{{ '&scope=chapter' if not book_ready }}">Continue to audio</a>{% endif %}
+              </div>
+              {% if publication.sections | length > 1 %}{{ chapter_picker(publication, section, 'review') }}{% endif %}
+            </section>
+          {% else %}
+            <nav class="section-strip" aria-label="Publication sections">
           {% for item in publication.sections %}
             <a class="{% if section and item.id == section.id %}active{% endif %}" href="/?publication_id={{ publication.id }}&section_id={{ item.id }}" title="{{ item.title }}">
               {{ item.title }}
             </a>
           {% endfor %}
-        </nav>
+            </nav>
+          {% endif %}
 
         {% if section %}
           <section class="section-title">
@@ -104,39 +85,21 @@
             <div class="section-counts">
               <span>{{ section.blocks | selectattr('kind', 'equalto', 'paragraph') | list | length }} paragraphs</span>
               <span>{{ section.blocks | rejectattr('kind', 'in', ['paragraph', 'heading']) | list | length }} technical elements</span>
+              {% if desktop_enabled and not manuscript and chapter_count > 1 and section.blocks | rejectattr('kind', 'equalto', 'heading') | list %}
+                <form method="post" action="/publications/{{ publication.id }}/sections/{{ section.id }}/prepare" data-busy="Preparing chapter…">
+                  <button class="button secondary">Prepare this chapter</button>
+                </form>
+              {% endif %}
             </div>
           </section>
 
-          {% if audio_ready %}
-            <section class="player-card" data-audio-player>
-              <button class="play-glyph" aria-hidden="true">▶</button>
-              <div><strong>{{ section.title }}</strong><small>{% if local_render %}{{ speech_model(local_render.provider_id, local_render.voice_name) }}{% if local_render.voice_name %} · {{ local_render.voice_name }}{% endif %}{% else %}Locally rendered MP3{% endif %}</small></div>
-              <audio controls preload="metadata" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio"></audio>
-              <div class="player-actions">
-                {{ playback_speed('Local narration') }}
-                {% if guide_ready %}<a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide">Visual guide ↗</a>{% endif %}
-              </div>
-            </section>
-          {% endif %}
-
-          {% for render in alternate_renders %}
-            <section class="player-card" data-audio-player>
-              <span class="play-glyph" aria-hidden="true">▶</span>
-              <div><strong>{{ speech_model(render.provider_id, render.voice_name) }}</strong><small>{{ render.voice_name }}</small></div>
-              <audio controls preload="metadata" aria-label="{{ render.voice_name }} narration" src="/publications/{{ publication.id }}/sections/{{ section.id }}/audio?render={{ render.id }}"></audio>
-              <div class="player-actions">
-                {{ playback_speed(render.voice_name or render.provider_id) }}
-                <a class="button secondary" target="_blank" href="/publications/{{ publication.id }}/sections/{{ section.id }}/guide?render={{ render.id }}">Visual guide ↗</a>
-              </div>
-            </section>
-          {% endfor %}
+          {% if not desktop_enabled %}{% include "section_players.html" %}{% endif %}
 
           <div class="editor-grid">
             <section class="source-pane">
               <div class="pane-heading"><div><span class="pane-icon">⌘</span><strong>Original elements</strong></div><small>Immutable source</small></div>
               <div class="pane-scroll">
-                {% for block in section.blocks %}
-                  {% if block.kind in ['figure', 'table', 'pseudocode', 'equation'] %}
+                {% for block in section.blocks if block.kind in ['figure', 'table', 'pseudocode', 'equation'] %}
                     <article class="source-card" id="source-{{ block.id }}">
                       <div class="card-label"><b>{{ block.label or block.original_identifier }}</b><code>{{ block.original_identifier }}</code></div>
                       {% if block.caption %}<p class="caption">{{ block.caption }}</p>{% endif %}
@@ -154,7 +117,6 @@
                       {% endif %}
                       <small class="source-location">{{ block.source.xpath }}</small>
                     </article>
-                  {% endif %}
                 {% else %}
                   <div class="empty-pane">No technical elements were extracted in this section.</div>
                 {% endfor %}
@@ -174,7 +136,7 @@
                       </div>
                       {% if replacement and replacement.uncertainty %}<small class="source-location">{{ replacement.uncertainty }}</small>{% endif %}
                       <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/entries/{{ entry.id }}" method="post">
-                        <textarea name="text" rows="{{ 3 if entry.text | length < 320 else 6 }}" spellcheck="true">{{ entry.text }}</textarea>
+                        <textarea name="text" rows="{{ 3 if entry.text | length < 320 else 6 }}" spellcheck="true" aria-label="Narration text">{{ entry.text }}</textarea>
                         <div class="entry-actions">{% if entry.edited and entry.replacement_id %}<span>Edited locally</span>{% endif %}<span>{{ entry.text | length }} characters</span><button class="text-button">Save</button></div>
                       </form>
                     </article>
@@ -192,45 +154,6 @@
             </details>
           {% endif %}
         {% endif %}
+        {% endif %}
       {% endif %}
-    </main>
-
-    <aside class="inspector" id="inspector">
-      <section id="queue-panel">
-        <div class="inspector-heading"><h2>Processing</h2><span class="live-dot"></span></div>
-        {% for job in state.jobs[:8] %}
-          {% set local_speech = job.stage == 'speech' and state.providers.speech.local and job.provider_id in [none, state.providers.speech.provider_id] %}
-          <article class="job-card" data-job-id="{{ job.id }}" data-status="{{ job.status }}" data-updated="{{ job.updated_at }}">
-            <div class="job-top"><span class="job-icon {{ job.status }}">{% if job.status == 'completed' %}✓{% elif job.status == 'failed' %}!{% else %}◷{% endif %}</span><div><strong>{{ job.stage | title }}</strong><small>{% if job.stage in ['speech', 'book'] and job.provider_id %}{{ speech_model(job.provider_id, job.voice_name) }} · {% endif %}{{ job.message }}</small></div><b>{{ (job.progress * 100) | int }}%</b></div>
-            <div class="progress"><i style="width: {{ job.progress * 100 }}%"></i></div>
-            <div class="job-foot"><span>Est. ${{ '%.4f' | format(job.estimated_cost_usd) }} · {% if job.actual_cost_usd is none %}Actual from cloud billing{% else %}Actual ${{ '%.4f' | format(job.actual_cost_usd) }}{% endif %}</span>
-              {% if local_speech and job.status in ['queued', 'running'] and not job.paused %}<form action="/jobs/{{ job.id }}/pause" method="post"><button>Pause</button></form>{% endif %}
-              {% if local_speech and job.status == 'paused' %}<form action="/jobs/{{ job.id }}/resume" method="post"><button>Resume</button></form>{% endif %}
-              {% if job.status == 'failed' and (local_speech or job.stage == 'editorial') %}<form action="/jobs/{{ job.id }}/retry" method="post"><button>Retry</button></form>{% endif %}
-            </div>
-            {% if job.error %}<p class="job-error">{{ job.error }}</p>{% endif %}
-          </article>
-        {% else %}<p class="empty-side">No processing activity yet.</p>{% endfor %}
-      </section>
-
-      <section class="settings-panel" id="settings-panel">
-        <div class="inspector-heading"><h2>Settings</h2></div>
-        <dl>
-          <dt>Editorial</dt><dd>{{ state.providers.editorial.provider_id }} · {{ state.providers.editorial.models | join(', ') }}</dd>
-          <dt>Speech</dt><dd>{{ state.providers.speech.provider_id }} · {{ state.providers.speech.models | join(', ') }}</dd>
-          <dt>External budget</dt><dd>${{ '%.2f' | format(state.budget.limit_usd) }}</dd>
-          <dt>Paid providers</dt><dd>{{ 'Enabled' if state.budget.paid_enabled else 'Disabled' }}</dd>
-        </dl>
-        <p class="safety-note">Studio synthesis uses a local voice. Google Cloud rendering is available through the CLI.</p>
-      </section>
-
-      <section class="activity-panel">
-        <div class="inspector-heading"><h2>Activity</h2></div>
-        {% for item in state.activity[:10] %}
-          <div class="activity-row"><i class="{{ item.level }}"></i><div><p>{{ item.message }}</p><small>{{ item.created_at[:16] | replace('T', ' ') }}</small></div></div>
-        {% else %}<p class="empty-side">Activity will appear here.</p>{% endfor %}
-      </section>
-    </aside>
-  </div>
-</body>
-</html>
+{% endblock %}

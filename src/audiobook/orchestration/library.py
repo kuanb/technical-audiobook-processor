@@ -9,6 +9,7 @@ from pathlib import Path
 from audiobook.domain.models import Publication, Section
 from audiobook.orchestration.book import BookExport, book_audio_path, export_book
 from audiobook.orchestration.service import ApplicationService
+from audiobook.orchestration.speech import SectionBusy, section_render_lock
 from audiobook.orchestration.spending import MICROS_PER_USD
 from audiobook.orchestration.store import StateStore
 from audiobook.providers.google_tts import DEFAULT_VOICE
@@ -53,14 +54,41 @@ def cloud_speech(
     return ApplicationService(config)
 
 
+def recover_interrupted_books(service: ApplicationService) -> None:
+    for job in service.store.list_jobs(limit=0):
+        if job["stage"] != "book" or job["status"] not in {"queued", "running"}:
+            continue
+        directory = service.publication_directory(job["publication_id"]) / "exports" / "books"
+        with suppress(SectionBusy), section_render_lock(directory):
+            service.store.update_job(
+                job["id"],
+                if_status=("queued", "running"),
+                status="failed",
+                message="Audiobook generation interrupted",
+                error="Generate the audiobook again to reuse any retained speech clips.",
+            )
+
+
 def render_book(
+    service: ApplicationService, publication_id: str, job_id: str, *, live: bool
+) -> BookExport | None:
+    directory = service.publication_directory(publication_id) / "exports" / "books"
+    with section_render_lock(directory, wait=True):
+        started = service.store.update_job(
+            job_id, if_status=("queued",), status="running", message="Rendering the book"
+        )
+        if started:
+            return _render_book(service, publication_id, job_id, live=live)
+    return None
+
+
+def _render_book(
     service: ApplicationService, publication_id: str, job_id: str, *, live: bool
 ) -> BookExport | None:
     store = service.store
     try:
         publication = service.load_publication(publication_id)
         sections = narrated_sections(publication)
-        store.update_job(job_id, status="running", progress=0, message="Rendering the book")
         renders = []
         for number, section in enumerate(sections, start=1):
             store.update_job(

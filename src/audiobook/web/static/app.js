@@ -112,22 +112,29 @@ if (studioPlayers.length) {
   }
 }
 
-const initialJobSignature = [...document.querySelectorAll("[data-job-id]")]
-  .map((element) => `${element.dataset.jobId}:${element.dataset.status}:${element.dataset.updated}`)
-  .join("|");
-const hasActiveJobs = [...document.querySelectorAll("[data-status]")]
-  .some((element) => ["queued", "running"].includes(element.dataset.status));
-if (hasActiveJobs) {
+for (const form of document.querySelectorAll("[data-render-form]")) {
+  const voice = form.querySelector("[name=voice]");
+  const budget = form.querySelector("[data-render-budget]");
+  voice.addEventListener("change", () => {
+    budget.open = voice.value === "cloud";
+  });
+}
+
+if (document.body.dataset.jobActive === "true") {
+  const initialJobSignature = document.body.dataset.jobSignature;
+  const fields = [...document.querySelectorAll(
+    ".manuscript-entry textarea, .setup-form input, .setup-form textarea, .setup-form select"
+  )];
+  const fieldValue = (field) => field.type === "checkbox" ? field.checked : field.value;
+  const originalValues = fields.map(fieldValue);
   window.setInterval(async () => {
     try {
       const response = await fetch("/api/state", { headers: { Accept: "application/json" } });
       const state = await response.json();
       const signature = state.jobs
-        .slice(0, 8)
         .map((job) => `${job.id}:${job.status}:${job.updated_at}`)
         .join("|");
-      const hasUnsavedEdits = [...document.querySelectorAll("textarea")]
-        .some((entry) => entry.value !== entry.defaultValue);
+      const hasUnsavedEdits = fields.some((field, index) => fieldValue(field) !== originalValues[index]);
       const listening = [...document.querySelectorAll("audio")].some((player) => !player.paused);
       if (signature !== initialJobSignature && !hasUnsavedEdits && !listening) {
         window.location.reload();
