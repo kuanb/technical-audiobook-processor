@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from audiobook.editorial.end_matter import trim_end_matter
+
 OXFORD_NOTICE = "printed from oxford scholarship online"
 OXFORD_DATE = re.compile(r"\bSubscriber:[^;\n]+;\s*date:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4}\s*$", re.I)
 OXFORD_BRANDS = {
@@ -124,6 +126,8 @@ def _numbered_margin(lines: list[str]) -> tuple[str, int]:
     match = MARGIN_NUMBER.fullmatch(first)
     if first.isdecimal() and len(first) <= 4 and len(lines) > 2:
         title, length = lines[1], 2
+    elif len(lines) > 2 and lines[1].isdecimal() and len(lines[1]) <= 4:
+        title, length = first, 2
     elif match and match[1] != first:
         title, length = match[1], 1
     else:
@@ -173,6 +177,8 @@ def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...]
                 ):
                     lines = lines[lines.index("CONTENTS") :]
                 lines = _visuals(lines)
-            cleaned.append(" ".join(" ".join(lines).split()))
-        result.append(tuple(cleaned))
-    return tuple(result)
+            cleaned.append(lines)
+        result.append(cleaned)
+
+    trim_end_matter(result)
+    return tuple(tuple(" ".join(" ".join(lines).split()) for lines in page) for page in result)

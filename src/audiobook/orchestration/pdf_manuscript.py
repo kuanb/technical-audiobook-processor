@@ -9,7 +9,14 @@ from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from audiobook.domain.models import HeadingBlock, NarrationManuscript, ParagraphBlock, Publication
+from audiobook.domain.models import (
+    HeadingBlock,
+    NarrationManuscript,
+    ParagraphBlock,
+    Publication,
+    Section,
+)
+from audiobook.editorial.end_matter import end_matter_heading, terminal_section_ids, trim_end_matter
 from audiobook.editorial.pdf_cleanup import clean_pdf_pages
 
 
@@ -33,36 +40,73 @@ def pdf_sources(workspace: Path, publication_id: str) -> dict[str, Path]:
 
 
 @lru_cache(maxsize=8)
-def pdf_cleanup(
+def source_cleanup(
     ir_path: Path, section_ids: tuple[str, ...]
 ) -> dict[str, dict[str, tuple[str, str]]]:
-    if not section_ids:
-        return {}
     publication = Publication.from_versioned_json(ir_path.read_text(encoding="utf-8"))
-    cleanup = {}
-    for section in publication.sections:
-        if section.id not in section_ids:
-            continue
-        pages: list[list[ParagraphBlock]] = []
-        for block in section.blocks:
-            if isinstance(block, HeadingBlock) and block.level == 2:
-                if re.fullmatch(r"Page \d+", block.text):
-                    pages.append([])
-            elif pages and isinstance(block, ParagraphBlock):
-                pages[-1].append(block)
-        cleaned = clean_pdf_pages(
-            tuple(
-                tuple("".join(ET.fromstring(block.raw_xml).itertext()) for block in page)
-                for page in pages
-            )
-        )
-        cleanup[section.id] = {
-            block.id: (block.text, text)
-            for page, cleaned_page in zip(pages, cleaned, strict=True)
-            for block, text in zip(page, cleaned_page, strict=True)
-            if text != block.text
-        }
-    return cleanup
+    skip = terminal_section_ids(publication.sections)
+    return {
+        section.id: section_cleanup(section, pdf=section.id in section_ids, omit=section.id in skip)
+        for section in publication.sections
+    }
+
+
+def _extracted_text(block: ParagraphBlock) -> str:
+    return "".join(ET.fromstring(block.raw_xml).itertext()) if block.raw_xml else block.text
+
+
+def section_cleanup(
+    section: Section, *, pdf: bool = False, omit: bool = False
+) -> dict[str, tuple[str, str]]:
+    if pdf:
+        return section_pdf_cleanup(section)
+    paragraphs = [block for block in section.blocks if isinstance(block, ParagraphBlock)]
+    if omit:
+        return {block.id: (block.text, "") for block in paragraphs}
+    for index, block in enumerate(section.blocks):
+        if (
+            index >= len(section.blocks) * 3 // 4
+            and isinstance(block, HeadingBlock)
+            and block.level > 1
+            and end_matter_heading(block.text)
+        ):
+            return {
+                part.id: (part.text, "")
+                for part in section.blocks[index + 1 :]
+                if isinstance(part, ParagraphBlock)
+            }
+    lines = [
+        [line.strip() for line in _extracted_text(block).splitlines() if line.strip()]
+        for block in paragraphs
+    ]
+    # Generated anthology chapters retain Markdown/plain-text line breaks.
+    if not any(end_matter_heading(line) for part in lines for line in part):
+        return {}
+    trim_end_matter([lines])
+    return {
+        block.id: (block.text, text)
+        for block, part in zip(paragraphs, lines, strict=True)
+        if (text := " ".join(" ".join(part).split())) != block.text
+    }
+
+
+def section_pdf_cleanup(section: Section) -> dict[str, tuple[str, str]]:
+    pages: list[list[ParagraphBlock]] = []
+    for block in section.blocks:
+        if isinstance(block, HeadingBlock) and block.level == 2:
+            if re.fullmatch(r"Page \d+", block.text):
+                pages.append([])
+        elif pages and isinstance(block, ParagraphBlock):
+            pages[-1].append(block)
+    cleaned = clean_pdf_pages(
+        tuple(tuple(_extracted_text(block) for block in page) for page in pages)
+    )
+    return {
+        block.id: (block.text, text)
+        for page, cleaned_page in zip(pages, cleaned, strict=True)
+        for block, text in zip(page, cleaned_page, strict=True)
+        if text != block.text
+    }
 
 
 def narration_after_cleanup(

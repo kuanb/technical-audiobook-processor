@@ -113,6 +113,7 @@
                   </form>
                 {% endif %}
                 {% if book_ready or manuscript %}<a class="button {{ 'primary' if book_ready else 'secondary' }}" href="/?{{ book_query }}&amp;step=audio{{ '&scope=chapter' if not book_ready }}">Continue to audio</a>{% endif %}
+                {% if can_manage_sources %}<a class="button secondary" href="/desktop/books/{{ publication.id | urlencode }}/sources">Manage sources</a>{% endif %}
                 {% if can_reorder_chapters %}<a class="button secondary" href="/desktop/books/{{ publication.id | urlencode }}/chapter-order">Reorder chapters</a>{% endif %}
               </div>
               {% if publication.sections | length > 1 %}{{ chapter_picker(publication, section, 'review') }}{% endif %}

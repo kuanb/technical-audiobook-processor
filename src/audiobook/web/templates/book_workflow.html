@@ -1,6 +1,18 @@
 {% from "book_controls.html" import chapter_picker, render_form with context %}
 {% from "player_controls.html" import playback_speed, speech_model %}
 {% set selected_id = section.id if section else '' %}
+{% macro sync_summary(comparison) %}
+  {% if comparison.outdated %}
+    <p class="form-status" role="status">
+      The latest audiobook export needs an update.
+      {% if comparison.percent is not none %}{{ comparison.percent | int if comparison.percent % 1 == 0 else comparison.percent }}% of narration words changed.{% endif %}
+      {% if comparison.order_changed %}Chapter order changed.{% endif %}
+    </p>
+  {% endif %}
+  {% if comparison.unverified %}
+    <p class="hint">Some older recordings lack a saved narration snapshot. Generate an updated export to compare future edits.</p>
+  {% endif %}
+{% endmacro %}
 {% if step == 'audio' %}
   <section class="workflow-content" aria-labelledby="audio-title">
     <header class="view-heading">
@@ -12,6 +24,23 @@
       {% if section %}<a class="button" href="/?{{ book_query }}&amp;step=audio&amp;scope=chapter"{% if scope == 'chapter' %} aria-current="page"{% endif %}>Single chapter</a>{% endif %}
     </nav>
     {% if scope == 'chapter' and section %}{{ chapter_picker(publication, section, 'audio') }}{% endif %}
+    {% if scope == 'book' %}{{ sync_summary(audio_comparison) }}{% endif %}
+    {% if audio_comparison.chapters %}
+      <details class="chapter-title-editor"{% if audio_comparison.outdated or scope == 'chapter' %} open{% endif %}>
+        <summary>Chapter audio status</summary>
+        <ul class="chapter-order">
+          {% for item in audio_comparison.chapters %}
+            <li>
+              <div class="chapter-order-row">
+                {% if item.id %}<a href="/?publication_id={{ publication.id | urlencode }}&amp;section_id={{ item.id | urlencode }}">{{ item.title }}</a>
+                {% else %}<strong>{{ item.title }}</strong>{% endif %}
+                <span>{{ item.status }}{% if item.percent is not none and item.percent %} · {{ item.percent | int if item.percent % 1 == 0 else item.percent }}% changed{% endif %}</span>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
     {% if render_job and render_job.status in ['queued', 'running', 'paused'] %}
       <div class="form-status" role="status"><strong>{{ render_job.status | capitalize }}</strong> · {{ render_job.message }}. <a href="/desktop/queue">Open Processing Queue</a></div>
     {% else %}
@@ -20,7 +49,10 @@
         {% if scope == 'chapter' and section %}
           {{ render_form('/desktop/sections/' ~ publication.id ~ '/' ~ section.id ~ '/render', 'Generate chapter audio', selected_id) }}
         {% else %}
-          {{ render_form('/desktop/books/' ~ publication.id ~ '/render', 'Generate audiobook', selected_id) }}
+          {% if latest_book_export %}
+            <p class="hint">Studio reuses current chapter audio for the selected voice and renders only the chapters that need it.</p>
+          {% endif %}
+          {{ render_form('/desktop/books/' ~ publication.id ~ '/render', 'Update audiobook' if latest_book_export else 'Generate audiobook', selected_id) }}
         {% endif %}
       {% else %}
         <div class="setup-card workflow-empty">
@@ -42,6 +74,10 @@
   <section class="workflow-content" aria-labelledby="export-title">
     <header class="view-heading"><h2 id="export-title">Export</h2></header>
     {% if exports %}
+      {{ sync_summary(audio_comparison) }}
+      {% if audio_comparison.outdated %}
+        <p><a class="button primary" href="/?{{ book_query }}&amp;step=audio">Review changes and update audiobook</a></p>
+      {% endif %}
       <div class="book-exports">
         {% for export in exports %}
           {% set base = '/desktop/books/' ~ publication.id ~ '/' ~ export.id %}

@@ -1,6 +1,6 @@
 {% extends "studio_shell.html" %}
 {% from "job_cards.html" import job_card with context %}
-{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details', 'chapter_order': 'Reorder chapters'}[view] %}
+{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details', 'chapter_order': 'Reorder chapters', 'sources': 'Manage sources'}[view] %}
 {% block workspace %}
   <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
   <div class="desktop-content">
@@ -50,9 +50,12 @@
               <option value="book"{% if kind == 'book' %} selected{% endif %}>DRM-free book</option>
             </select>
           </label>
-          <label>Source files
-            <input type="file" name="sources" accept=".xml,.jats,.epub,.pdf,.txt,.md" multiple required>
-          </label>
+          <div data-source-picker>
+            <label>Source files
+              <input type="file" name="sources" accept=".xml,.jats,.epub,.pdf,.txt,.md" multiple required>
+            </label>
+            <ul data-selected-sources aria-label="Selected sources"></ul>
+          </div>
           <p class="hint">Use JATS XML with an optional PDF for papers with figures and tables. You can also import DRM-free EPUBs, PDFs, Markdown, and plain text. Studio reads scanned pages on your Mac.</p>
         </section>
         <section class="setup-card">
@@ -89,6 +92,40 @@
           <span class="hint">Opens the manuscript for review.</span>
         </div>
       </form>
+    {% elif view == 'sources' %}
+      <h2>{{ publication.metadata.title }}</h2>
+      {% if saved %}<p class="form-status" role="status">{{ saved }}</p>{% endif %}
+      <ul class="chapter-order">
+        {% for source in sources %}
+          <li>
+            <div class="chapter-order-row">
+              <div><strong>{{ source.title }}</strong>{% if not source.included %}<p class="hint">Removed from this edition</p>{% endif %}</div>
+              <form action="/desktop/books/{{ publication.id }}/sources/{{ source.id | urlencode }}" method="post">
+                <input type="hidden" name="include" value="{{ 'false' if source.included else 'true' }}">
+                <button class="button secondary" aria-label="{{ 'Remove' if source.included else 'Restore' }} {{ source.title }}">{{ 'Remove' if source.included else 'Restore' }}</button>
+              </form>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      <form class="setup-card setup-form" action="/desktop/books/{{ publication.id }}/sources" method="post" enctype="multipart/form-data" data-busy="Adding sources…">
+        <div data-source-picker>
+          <label>Add source files
+            <input type="file" name="sources" accept=".xml,.jats,.epub,.pdf,.txt,.md" multiple required>
+          </label>
+          <ul data-selected-sources aria-label="Selected sources"></ul>
+        </div>
+        {% if summary_edition %}
+          <label>OpenAI draft limit (USD)
+            <input type="number" name="max_draft_cost" min="0.000001" step="0.000001" required>
+          </label>
+        {% endif %}
+        <button class="button primary">{{ 'Add and draft summaries' if summary_edition else 'Add sources' }}</button>
+      </form>
+      <div class="workflow-actions">
+        <a class="button secondary" href="/?publication_id={{ publication.id | urlencode }}">Back to manuscript</a>
+        <a class="button secondary" href="/?publication_id={{ publication.id | urlencode }}&amp;step=audio">Review audio status</a>
+      </div>
     {% elif view == 'chapter_order' %}
       <h2>{{ publication.metadata.title }}</h2>
       <p class="hint">The next audiobook export uses this chapter order.</p>

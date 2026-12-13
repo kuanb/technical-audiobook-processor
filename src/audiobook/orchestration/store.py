@@ -88,6 +88,14 @@ class StateStore:
                     publication_id TEXT PRIMARY KEY REFERENCES publications(id),
                     chapter_ids_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS collection_sources (
+                    publication_id TEXT NOT NULL REFERENCES publications(id),
+                    section_id TEXT NOT NULL,
+                    section_json TEXT,
+                    source_path TEXT,
+                    included INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (publication_id, section_id)
+                );
                 CREATE TABLE IF NOT EXISTS speech_spending (
                     batch_id TEXT NOT NULL,
                     request_id TEXT NOT NULL,
@@ -224,6 +232,37 @@ class StateStore:
             )
             if result.rowcount != 1:
                 raise KeyError(publication_id)
+
+    def collection_sources(self, publication_id: str) -> list[dict]:
+        with self.connect() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT * FROM collection_sources WHERE publication_id = ? ORDER BY rowid",
+                    (publication_id,),
+                )
+            ]
+
+    def add_collection_sources(
+        self, publication_id: str, sources: list[tuple[str, str, str]]
+    ) -> None:
+        with self.connect() as connection:
+            connection.executemany(
+                """INSERT INTO collection_sources
+                   (publication_id, section_id, section_json, source_path) VALUES (?, ?, ?, ?)""",
+                [(publication_id, *source) for source in sources],
+            )
+
+    def include_collection_source(
+        self, publication_id: str, section_id: str, include: bool
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """INSERT INTO collection_sources (publication_id, section_id, included)
+                   VALUES (?, ?, ?) ON CONFLICT(publication_id, section_id)
+                   DO UPDATE SET included = excluded.included""",
+                (publication_id, section_id, int(include)),
+            )
 
     def chapter_order(self, publication_id: str) -> tuple[str, ...]:
         with self.connect() as connection:
