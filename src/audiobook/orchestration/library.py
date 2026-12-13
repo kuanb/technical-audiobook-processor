@@ -8,7 +8,8 @@ from pathlib import Path
 
 from audiobook.domain.models import Publication, Section
 from audiobook.domain.titles import clean_source_title
-from audiobook.orchestration.book import BookExport, book_audio_path, export_book
+from audiobook.editorial.end_matter import terminal_section_ids
+from audiobook.orchestration.book import BookExport, book_audio_path, export_book, matching_render
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.speech import SectionBusy, section_render_lock
 from audiobook.orchestration.spending import MICROS_PER_USD
@@ -17,10 +18,12 @@ from audiobook.providers.google_tts import DEFAULT_VOICE
 
 
 def narrated_sections(publication: Publication) -> tuple[Section, ...]:
+    end_matter = terminal_section_ids(publication.sections)
     return tuple(
         section
         for section in publication.sections
-        if any(block.kind not in {"heading", "citation"} for block in section.blocks)
+        if section.id not in end_matter
+        and any(block.kind not in {"heading", "citation"} for block in section.blocks)
     )
 
 
@@ -87,6 +90,7 @@ def _render_book(
     service: ApplicationService, publication_id: str, job_id: str, *, live: bool
 ) -> BookExport | None:
     store = service.store
+    directory = service.publication_directory(publication_id)
     phase = "Loading publication"
     try:
         publication = service.load_publication(publication_id)
@@ -100,14 +104,28 @@ def _render_book(
                 progress=(number - 1) / (len(sections) + 1),
                 message=f"Chapter {number} of {len(sections)} · {section.title}",
             )
-            _, render_id = service.synthesize(publication_id, section.id, live=live)
+            manuscript = service.load_manuscript(publication_id, section.id)
+            if manuscript is None:
+                raise ValueError(f"Prepare {section.title} before generating audio.")
+            plan = service.plan_synthesis(publication_id, section.id)
+            render_id = None
+            if all(clip.cached for clip in plan.clips):
+                render_id = matching_render(
+                    store,
+                    publication,
+                    directory,
+                    manuscript,
+                    tuple(clip.chunk.id for clip in plan.clips),
+                )
+            if render_id is None:
+                _, render_id = service.synthesize(publication_id, section.id, live=live)
             renders.append(render_id)
         store.update_job(job_id, progress=0.95, message="Packaging the chaptered M4B")
         phase = "Packaging the chaptered M4B"
         result = export_book(
             store=store,
             publication=publication,
-            directory=service.publication_directory(publication_id),
+            directory=directory,
             render_ids=renders,
             allow_partial=False,
         )
@@ -148,6 +166,8 @@ def book_exports(directory: Path, store: StateStore) -> list[dict]:
                     "id": file.parent.name,
                     "title": clean_source_title(manifest["title"]) or "Audiobook",
                     "chapter_count": len(manifest["chapters"]),
+                    "chapters": manifest["chapters"],
+                    "partial": bool(manifest.get("partial", False)),
                     "seconds": last["end_ms"] // 1_000,
                     "modified": file.stat().st_mtime,
                     "voices": _book_voices(manifest, store),

@@ -31,8 +31,9 @@ from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
 from audiobook.orchestration.pdf_manuscript import (
     narration_after_cleanup,
-    pdf_cleanup,
     pdf_sources,
+    section_cleanup,
+    source_cleanup,
 )
 from audiobook.orchestration.speech import (
     SectionBusy,
@@ -172,6 +173,13 @@ class ApplicationService:
     def load_publication(self, publication_id: str) -> Publication:
         publication = self.store.load_publication(publication_id)
         titles = self.store.section_titles(publication_id)
+        sources = self.store.collection_sources(publication_id)
+        excluded = {row["section_id"] for row in sources if not row["included"]}
+        added = tuple(
+            Section.model_validate_json(row["section_json"])
+            for row in sources
+            if row["section_json"] and row["included"]
+        )
         sections = tuple(
             section.model_copy(
                 update={
@@ -180,8 +188,13 @@ class ApplicationService:
                     or "Untitled chapter"
                 }
             )
-            for section in publication.sections
+            for section in (*publication.sections, *added)
+            if section.id not in excluded
         )
+        if sources:
+            sections = tuple(
+                section.model_copy(update={"ordinal": i}) for i, section in enumerate(sections)
+            )
         metadata = publication.metadata.model_copy(
             update={
                 "title": clean_source_title(publication.metadata.title) or "Untitled publication"
@@ -193,7 +206,7 @@ class ApplicationService:
     def move_chapter(
         self, publication_id: str, chapter_id: str, neighbor_id: str, step: int
     ) -> None:
-        publication = self.store.load_publication(publication_id)
+        publication = self.load_publication(publication_id)
         chapters = tuple(section.id for section in publication.sections if section.level == 1)
         self.store.move_chapter(publication.id, chapters, chapter_id, neighbor_id, step)
 
@@ -209,16 +222,47 @@ class ApplicationService:
             self.publication_directory(publication_id) / "sections" / section_id / "manuscript.json"
         )
 
-    def pdf_cleanup(self, publication_id: str, section_id: str) -> dict[str, tuple[str, str]]:
+    def publication_pdf_source(self, publication_id: str, section_id: str) -> Path | None:
+        addition = next(
+            (
+                row
+                for row in self.store.collection_sources(publication_id)
+                if row["section_id"] == section_id and row["source_path"]
+            ),
+            None,
+        )
+        if addition:
+            source = Path(addition["source_path"])
+            retained = self.publication_directory(publication_id) / "collection-sources"
+            if source.suffix.lower() == ".pdf" and source.resolve().is_relative_to(
+                retained.resolve()
+            ):
+                return source
+        return pdf_sources(self.config.workspace, publication_id).get(section_id)
+
+    def manuscript_cleanup(
+        self, publication_id: str, section_id: str
+    ) -> dict[str, tuple[str, str]]:
+        addition = next(
+            (
+                row
+                for row in self.store.collection_sources(publication_id)
+                if row["section_id"] == section_id and row["section_json"]
+            ),
+            None,
+        )
+        if addition:
+            source = self.publication_pdf_source(publication_id, section_id)
+            return section_cleanup(
+                Section.model_validate_json(addition["section_json"]), pdf=source is not None
+            )
         sources = pdf_sources(self.config.workspace, publication_id)
-        if section_id not in sources:
-            return {}
         ir_path = self.publication_directory(publication_id) / "publication.json"
-        return pdf_cleanup(ir_path, tuple(sorted(sources))).get(section_id, {})
+        return source_cleanup(ir_path, tuple(sorted(sources))).get(section_id, {})
 
     def _checked_manuscript(self, manuscript: NarrationManuscript) -> NarrationManuscript:
         return narration_after_cleanup(
-            manuscript, self.pdf_cleanup(manuscript.publication_id, manuscript.section_id)
+            manuscript, self.manuscript_cleanup(manuscript.publication_id, manuscript.section_id)
         )
 
     def load_manuscript(self, publication_id: str, section_id: str) -> NarrationManuscript | None:

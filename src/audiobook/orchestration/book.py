@@ -11,11 +11,13 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 
 from audiobook.domain.models import NarrationManuscript, Publication, RenderedSection, SpeechChunk
+from audiobook.editorial.end_matter import terminal_section_ids
 from audiobook.orchestration.store import StateStore
 from audiobook.packaging.guide import build_book_guide
 from audiobook.packaging.m4b import ChapterInput, assemble_m4b, audiobook_filename
 
 CHUNK_ID = re.compile(r"chunk-[0-9a-f]{20}")
+RENDER_ID = re.compile(r"job-[0-9a-f]{12}")
 EXPORT_VARIANT = re.compile(r"[0-9a-f]{16}")
 CHUNK_LIST = TypeAdapter(tuple[SpeechChunk, ...])
 
@@ -80,6 +82,16 @@ def _legacy_render(
     )
 
 
+def read_render_snapshot(directory: Path, section_id: str, job_id: str) -> RenderedSection | None:
+    if not RENDER_ID.fullmatch(job_id):
+        return None
+    root = (directory / "sections").resolve()
+    path = (root / section_id / "renders" / f"{job_id}.json").resolve()
+    if path.is_relative_to(root) and path.is_file():
+        return RenderedSection.model_validate_json(path.read_bytes())
+    return None
+
+
 def _load_chapter(
     store: StateStore, publication: Publication, directory: Path, job_id: str
 ) -> tuple[ChapterInput, RenderedSection]:
@@ -93,10 +105,8 @@ def _load_chapter(
         raise ValueError(f"{job_id} is not a completed speech render for this publication")
     section = publication.section(job["section_id"])
     section_dir = directory / "sections" / section.id
-    snapshot = section_dir / "renders" / f"{job_id}.json"
-    if snapshot.is_file():
-        render = RenderedSection.model_validate_json(snapshot.read_bytes())
-    else:
+    render = read_render_snapshot(directory, section.id, job_id)
+    if render is None:
         render = _legacy_render(job, publication, section_dir, directory / "exports" / section.id)
 
     manuscript = render.manuscript
@@ -123,6 +133,27 @@ def _load_chapter(
     return ChapterInput(section.id, manuscript.title, tuple(clips)), render
 
 
+def matching_render(
+    store: StateStore,
+    publication: Publication,
+    directory: Path,
+    manuscript: NarrationManuscript,
+    chunk_ids: tuple[str, ...],
+) -> str | None:
+    for job in store.list_completed_speech_jobs(publication.id, manuscript.section_id):
+        try:
+            _, render = _load_chapter(store, publication, directory, job["id"])
+        except (KeyError, OSError, ValueError):
+            continue
+        if (
+            render.manuscript.title == manuscript.title
+            and render.manuscript.text == manuscript.text
+            and tuple(chunk.id for chunk in render.chunks) == chunk_ids
+        ):
+            return job["id"]
+    return None
+
+
 def export_book(
     *,
     store: StateStore,
@@ -142,10 +173,12 @@ def export_book(
         raise ValueError("Choose at least one completed speech job with --render")
 
     sections_in_order = sorted(publication.sections, key=lambda section: section.ordinal)
+    end_matter = terminal_section_ids(publication.sections)
     omitted = [
         section.id
         for section in sections_in_order
         if section.id not in selected
+        and section.id not in end_matter
         and any(block.kind not in {"citation", "heading"} for block in section.blocks)
     ]
     partial = bool(omitted)

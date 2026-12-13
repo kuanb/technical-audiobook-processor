@@ -4,7 +4,7 @@ const importForm = document.querySelector("#import-form");
 
 for (const form of document.querySelectorAll("form[data-busy]")) {
   form.addEventListener("submit", () => {
-    const button = form.querySelector("button");
+    const button = form.querySelector("button[type=submit], button:not([type])");
     button.textContent = form.dataset.busy;
     button.disabled = true;
   });
@@ -168,4 +168,42 @@ if (!diagnosticReport && document.body.dataset.jobActive === "true") {
       // A transient local server restart needs no intrusive UI error.
     }
   }, 3000);
+}
+
+for (const picker of document.querySelectorAll("[data-source-picker]")) {
+  const input = picker.querySelector("input[type=file]");
+  const list = picker.querySelector("[data-selected-sources]");
+  const files = new Map();
+
+  function updateList() {
+    const selected = new DataTransfer();
+    list.replaceChildren();
+    for (const [key, file] of files) {
+      selected.items.add(file);
+      const row = document.createElement("li");
+      row.className = "chapter-order-row";
+      const name = document.createElement("span");
+      name.textContent = file.name;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button secondary";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", `Remove ${file.name}`);
+      remove.addEventListener("click", () => {
+        files.delete(key);
+        updateList();
+        input.focus();
+      });
+      row.append(name, remove);
+      list.append(row);
+    }
+    input.files = selected.files;
+  }
+
+  input.addEventListener("change", () => {
+    for (const file of input.files) {
+      files.set(JSON.stringify([file.name, file.size, file.lastModified]), file);
+    }
+    updateList();
+  });
 }

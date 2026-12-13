@@ -713,3 +713,92 @@ def test_pdf_cleanup_reviews_existing_manuscripts_and_feeds_speech(desktop, monk
     rechecked, _ = service.prepare(pid, sid)
     assert rechecked.text == "A saved narration edit replaces this entry."
     assert "Copyright notice" in service.load_publication(pid).section(sid).blocks[-1].text
+
+
+def test_collection_source_changes_and_incremental_audiobook(desktop, monkeypatch):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg is needed to verify packaged audio")
+    client, service, _ = desktop
+    _sign_in(client)
+    added = client.post(
+        "/desktop/new",
+        data={"title": "Editable collection"},
+        files=[
+            ("sources", ("First.txt", b"Original entry about metal production.", "text/plain")),
+            ("sources", ("Second.txt", b"Keep this vocabulary chapter.", "text/plain")),
+            ("sources", ("Third.txt", b"Remove this chapter after generating.", "text/plain")),
+        ],
+    )
+    pid = added.url.params["publication_id"]
+    url = f"/desktop/books/{pid}"
+    assert "Manage sources" in added.text
+    work = service.publication_directory(pid)
+    base_ir = (work / "publication.json").read_bytes()
+    assert client.post(f"{url}/render", data={"voice": "local"}).is_success
+    initial_exports = sorted((work / "exports" / "books").glob("*/chapters.json"))
+    assert len(initial_exports) == 1
+    old_chapters = json.loads(initial_exports[0].read_bytes())["chapters"]
+    assert [item["section_id"] for item in old_chapters] == [
+        "reading-01",
+        "reading-02",
+        "reading-03",
+    ]
+    second_render = old_chapters[1]["render_job_id"]
+
+    entry = service.load_manuscript(pid, "reading-01").entries[0]
+    service.update_entry(pid, "reading-01", entry.id, "Revised entry about textile production.")
+    upload = client.post(
+        f"{url}/sources",
+        files=[
+            (
+                "sources",
+                (
+                    "Fourth.txt",
+                    b"Only this source is new.\n\nGlossary\nA: First.\nB: Second.",
+                    "text/plain",
+                ),
+            ),
+        ],
+    )
+    assert "Sources added." in upload.text
+    assert "Fourth" in upload.text
+    assert client.post(f"{url}/sources/reading-03", data={"include": "false"}).is_success
+    publication = service.load_publication(pid)
+    fourth = publication.sections[-1]
+    assert fourth.title == "Fourth"
+    assert service.load_manuscript(pid, fourth.id).text == "Only this source is new."
+    assert [item.id for item in publication.sections][:2] == ["reading-01", "reading-02"]
+    assert (work / "publication.json").read_bytes() == base_ir
+    assert service.manuscript_path(pid, "reading-03").exists()
+    assert len(service.list_publications()) == 1
+
+    audio = client.get("/", params={"publication_id": pid, "step": "audio"})
+    assert "Narration changed" in audio.text and "40% changed" in audio.text
+    assert "Added since export" in audio.text
+    assert "Removed since export" in audio.text
+    assert "of narration words changed" in audio.text
+    assert "Update audiobook" in audio.text
+
+    original = MockSpeechProvider.synthesize
+    requested = []
+
+    def track(self, request):
+        requested.append(request.text)
+        return original(self, request)
+
+    monkeypatch.setattr(MockSpeechProvider, "synthesize", track)
+    assert client.post(f"{url}/render", data={"voice": "local"}).is_success
+    assert requested == ["Revised entry about textile production.", "Only this source is new."]
+    (new_export,) = set((work / "exports" / "books").glob("*/chapters.json")) - set(initial_exports)
+    new_chapters = json.loads(new_export.read_bytes())["chapters"]
+    assert [item["section_id"] for item in new_chapters] == ["reading-01", "reading-02", fourth.id]
+    assert new_chapters[1]["render_job_id"] == second_render
+    assert initial_exports[0].is_file()
+    fresh = client.get("/", params={"publication_id": pid, "step": "audio"})
+    assert "needs an update" not in fresh.text
+    assert fresh.text.count("Up to date") == 3
+    restored = client.post(f"{url}/sources/reading-03", data={"include": "true"})
+    assert "Source restored." in restored.text
+    assert (
+        service.load_manuscript(pid, "reading-03").text == "Remove this chapter after generating."
+    )

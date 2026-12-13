@@ -18,7 +18,14 @@ from fastapi.templating import Jinja2Templates
 from audiobook import __version__
 from audiobook.domain.models import Publication, Section
 from audiobook.domain.titles import clean_source_title
+from audiobook.orchestration.audio_status import audio_status
 from audiobook.orchestration.book import book_audio_path
+from audiobook.orchestration.collections import (
+    add_sources,
+    collection_chapters,
+    collection_project,
+    set_source_included,
+)
 from audiobook.orchestration.intake import (
     READING_FORMATS,
     Edition,
@@ -31,7 +38,6 @@ from audiobook.orchestration.library import (
     narrated_sections,
     render_book,
 )
-from audiobook.orchestration.pdf_manuscript import pdf_sources
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
 from audiobook.packaging.m4b import audiobook_filename
@@ -86,19 +92,27 @@ def book_workflow(
     book_ready = bool(sections) and prepared_count == len(sections)
     chapter = section if scope == "chapter" else None
     targets = (chapter,) if chapter else sections
-    ready = service.manuscript_path(publication.id, chapter.id).is_file() if chapter else book_ready
+    ready = (
+        chapter in sections and service.manuscript_path(publication.id, chapter.id).is_file()
+        if chapter
+        else book_ready
+    )
     workflow = {
         "chapter_count": len(sections),
         "can_reorder_chapters": sum(item.level == 1 for item in publication.sections) > 1,
+        "can_manage_sources": collection_project(service.config.workspace, publication.id)
+        is not None,
         "prepared_count": prepared_count,
         "book_ready": book_ready,
         "render_ready": ready,
     }
     if step == "review":
         if section:
-            source = pdf_sources(service.config.workspace, publication.id).get(section.id)
+            source = service.publication_pdf_source(publication.id, section.id)
             if source:
-                workflow["pdf_cleanup_count"] = len(service.pdf_cleanup(publication.id, section.id))
+                workflow["pdf_cleanup_count"] = len(
+                    service.manuscript_cleanup(publication.id, section.id)
+                )
                 workflow["pdf_source_ready"] = source.is_file()
         return workflow
 
@@ -117,9 +131,18 @@ def book_workflow(
         ),
         None,
     )
+    exports = book_exports(service.publication_directory(publication.id), service.store)
+    latest = next((item for item in exports if not item["partial"]), None)
+    comparison = audio_status(service, publication, latest if not chapter else None)
+    if chapter:
+        comparison["chapters"] = [
+            item for item in comparison["chapters"] if item["id"] == chapter.id
+        ]
     workflow.update(
         render_job=chapter_job if chapter else book_job,
-        exports=book_exports(service.publication_directory(publication.id), service.store),
+        exports=exports,
+        latest_book_export=latest,
+        audio_comparison=comparison,
     )
     if step == "export" or not ready:
         return workflow
@@ -142,6 +165,25 @@ def book_workflow(
         run_limit=remaining if run_limit is None else run_limit,
     )
     return workflow
+
+
+def _save_source_uploads(incoming: Path, uploads: list[UploadFile]) -> list[Path]:
+    paths = []
+    for index, upload in enumerate(uploads):
+        if not upload.filename:
+            continue
+        filename = Path(upload.filename).name
+        if Path(filename).suffix.lower() not in READING_FORMATS:
+            raise ValueError("Use an EPUB, JATS XML, PDF, Markdown, or plain text source.")
+        if upload.size is not None and upload.size > 150 * 1024 * 1024:
+            raise ValueError(f"{filename} exceeds the 150 MiB import limit.")
+        directory = incoming / str(index)
+        directory.mkdir()
+        path = directory / filename
+        with path.open("wb") as output:
+            shutil.copyfileobj(upload.file, output)
+        paths.append(path)
+    return paths
 
 
 def desktop_routes(
@@ -311,7 +353,7 @@ def desktop_routes(
             section = service.load_publication(publication_id).section(section_id)
         except KeyError as exc:
             raise HTTPException(404, "Chapter not found") from exc
-        source = pdf_sources(service.config.workspace, publication_id).get(section.id)
+        source = service.publication_pdf_source(publication_id, section.id)
         if source is None or not source.is_file():
             raise HTTPException(404, "The retained source PDF is unavailable")
         return FileResponse(
@@ -320,6 +362,70 @@ def desktop_routes(
             filename=source.name,
             content_disposition_type="inline",
         )
+
+    @router.get("/books/{publication_id}/sources")
+    def manage_sources(request: Request, publication_id: str, error: str = "", saved: str = ""):
+        publication = publication_for(publication_id)
+        project = collection_project(service.config.workspace, publication.id)
+        if project is None:
+            raise HTTPException(404, "This book has no editable collection sources")
+        return page(
+            request,
+            "sources",
+            publication=publication,
+            error=error,
+            saved=saved,
+            sources=collection_chapters(service, publication),
+            summary_edition=project.get("summary_id") == publication.id,
+        )
+
+    @router.post("/books/{publication_id}/sources")
+    def add_readings(
+        publication_id: str, sources: list[UploadFile] = File(...), max_draft_cost: float = Form(0)
+    ):
+        publication = publication_for(publication_id)
+        url = f"/desktop/books/{publication.id}/sources"
+        project = collection_project(service.config.workspace, publication.id)
+        if project is None:
+            raise HTTPException(404, "This book has no editable collection sources")
+        try:
+            provider, budget = None, None
+            if project.get("summary_id") == publication.id:
+                cap = settings.preferences().workspace_budget_usd
+                if service.config.workspace_budget_usd is not None:
+                    cap = min(cap, service.config.workspace_budget_usd)
+                if not math.isfinite(max_draft_cost) or not 0 < max_draft_cost <= cap:
+                    raise ValueError("Enter a positive draft limit within the workspace budget.")
+                key = settings.get_key("openai")
+                if not key:
+                    raise ValueError("Add your OpenAI key in Settings first.")
+                provider, budget = OpenAIDraftProvider(key), SpeechBudget(service.store, cap)
+            imports = service.config.workspace / "imports"
+            imports.mkdir(exist_ok=True)
+            with TemporaryDirectory(dir=imports) as incoming:
+                paths = _save_source_uploads(Path(incoming), sources)
+                add_sources(
+                    service,
+                    publication.id,
+                    tuple(paths),
+                    provider=provider,
+                    budget=budget,
+                    limit=max_draft_cost,
+                )
+        except (OSError, ValueError, RuntimeError) as exc:
+            service.store.record_diagnostic("Add collection sources", exc)
+            return redirect(url, error=str(exc))
+        return redirect(url, saved="Sources added.")
+
+    @router.post("/books/{publication_id}/sources/{section_id}")
+    def change_source(publication_id: str, section_id: str, include: bool = Form(...)):
+        publication = publication_for(publication_id)
+        url = f"/desktop/books/{publication.id}/sources"
+        try:
+            set_source_included(service, publication.id, section_id, include=include)
+        except (ValueError, RuntimeError) as exc:
+            return redirect(url, error=str(exc))
+        return redirect(url, saved="Source restored." if include else "Source removed.")
 
     @router.get("/books/{publication_id}/chapter-order")
     def chapter_order(request: Request, publication_id: str, saved: bool = False, error: str = ""):
@@ -437,23 +543,7 @@ def desktop_routes(
             imports = service.config.workspace / "imports"
             imports.mkdir(exist_ok=True)
             with TemporaryDirectory(dir=imports) as incoming:
-                paths = []
-                for index, upload in enumerate(sources):
-                    if not upload.filename:
-                        continue
-                    filename = Path(upload.filename).name
-                    if Path(filename).suffix.lower() not in READING_FORMATS:
-                        raise ValueError(
-                            "Use an EPUB, JATS XML, text PDF, Markdown, or plain text source."
-                        )
-                    if upload.size is not None and upload.size > 150 * 1024 * 1024:
-                        raise ValueError(f"{filename} exceeds the 150 MiB import limit.")
-                    directory = Path(incoming) / str(index)
-                    directory.mkdir()
-                    path = directory / filename
-                    with path.open("wb") as output:
-                        shutil.copyfileobj(upload.file, output)
-                    paths.append(path)
+                paths = _save_source_uploads(Path(incoming), sources)
                 if kind != "collection":
                     paths.sort(key=lambda path: path.suffix.lower() == ".pdf")
                 publication = create_project(

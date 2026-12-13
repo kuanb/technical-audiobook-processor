@@ -61,3 +61,30 @@ def test_numbered_running_heads_are_removed_when_they_recur_on_distinct_pages():
         ("The next paragraph.", "Additional text."),
         ("8 A number heading appears only once.",),
     )
+
+
+def test_pdf_cleanup_keeps_content_and_drops_a_confirmed_trailing_list():
+    pages = (
+        ("Research findings.\nSources\nThe context for selecting datasets matters.",),
+        (
+            "Closing argument.\nGlossary\nCapital: Equipment and property used in production.",
+            "Productivity: Output per unit of input.\nPublished glossary ends here.",
+        ),
+    )
+    assert clean_pdf_pages(pages) == (
+        (pages[0][0].replace("\n", " "),),
+        ("Closing argument.", ""),
+    )
+
+
+def test_ocr_removes_repeating_page_numbers_after_the_running_title():
+    pages = (
+        ("Chapter opening.",),
+        ("Industrializing through Learning\n17\nThe analysis continues.",),
+        ("industrializing through Learning\n21\nThe argument concludes.",),
+    )
+    assert clean_pdf_pages(pages) == (
+        ("Chapter opening.",),
+        ("The analysis continues.",),
+        ("The argument concludes.",),
+    )
