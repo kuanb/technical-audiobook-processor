@@ -120,6 +120,7 @@ def create_app(
         section_id: str | None = None,
         error: str | None = None,
         import_file_name: str | None = None,
+        diagnostic_id: str | None = None,
         step: WorkflowStep = "review",
         scope: AudioScope = "book",
         voice: RenderVoice | None = None,
@@ -198,6 +199,7 @@ def create_app(
                 "alternate_renders": alternate_renders,
                 "error": error,
                 "import_file_name": import_file_name,
+                "diagnostic_id": diagnostic_id,
                 "desktop_enabled": desktop_enabled,
                 "step": step,
                 "scope": scope,
@@ -242,6 +244,11 @@ def create_app(
                         fetch_assets=fetch_assets,
                     )
         except Exception as exc:
+            if desktop_enabled:
+                diagnostic_id = service.store.record_diagnostic("Import publication", exc)
+                return _studio_redirect(
+                    error=str(exc), import_file_name=filename, diagnostic_id=diagnostic_id
+                )
             return _studio_redirect(error=str(exc), import_file_name=filename)
         return RedirectResponse(f"/?publication_id={publication.id}", status_code=303)
 

@@ -155,6 +155,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .queue-card .job-top a { display: block; width: fit-content; color: inherit; margin: 3px 0; }
 .queue-card .job-top > div { min-width: 0; overflow-wrap: anywhere; }
 .queue-card .job-top > b { white-space: nowrap; }
+.job-details { display: inline-block; margin-top: 6px; color: var(--accent); }
+.diagnostic-report textarea { font-family: ui-monospace, monospace; }
 
 @media (max-width: 1280px) {
   .studio-desktop .player-card { grid-template-columns: 38px minmax(0, 1fr); }

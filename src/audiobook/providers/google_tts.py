@@ -17,12 +17,14 @@ from audiobook.providers.contracts import (
     SpeechRequest,
     SpeechResult,
 )
-from audiobook.providers.http import post_json
+from audiobook.providers.http import google_error, post_json
 
 MODEL_ID = "Chirp3-HD"
 DEFAULT_VOICE = "en-US-Chirp3-HD-Kore"
 USD_PER_MILLION_CHARACTERS = 30
 MAX_INPUT_BYTES = 5_000
+# Chirp rejects some sentences that fit within the overall request byte limit.
+MAX_SENTENCE_BYTES = 450
 VOICE_NAME = re.compile(r"(?P<locale>[a-z]{2,3}-[A-Z]{2})-Chirp3-HD-[A-Za-z]+")
 
 
@@ -36,6 +38,7 @@ class GoogleCloudSpeechProvider:
             provider_id="google",
             models=(MODEL_ID,),
             max_input_bytes=MAX_INPUT_BYTES,
+            max_sentence_bytes=MAX_SENTENCE_BYTES,
             output_formats=("wav",),
             local=False,
         )
@@ -154,9 +157,7 @@ class GoogleCloudSpeechProvider:
                 retryable=True,
             ) from exc
         except google_errors.BadRequest as exc:
-            raise _error(
-                "Google Cloud TTS rejected the request", ProviderErrorCode.INVALID_REQUEST
-            ) from exc
+            raise google_error(400, message=exc.message, reasons=(exc.reason,)) from None
         except (google_errors.Unauthorized, google_errors.Forbidden) as exc:
             raise _error(
                 "Google Cloud TTS access was denied. Check project billing, API access, and credentials.",

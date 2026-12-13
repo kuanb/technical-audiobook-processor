@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from audiobook.domain.models import Publication
+from audiobook.orchestration.diagnostics import failure_details
 
 
 def _now() -> str:
@@ -69,6 +70,12 @@ class StateStore:
                     level TEXT NOT NULL,
                     message TEXT NOT NULL,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS diagnostics (
+                    id TEXT PRIMARY KEY,
+                    operation TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    details_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS speech_spending (
                     batch_id TEXT NOT NULL,
@@ -235,7 +242,12 @@ class StateStore:
         return job_id
 
     def update_job(
-        self, job_id: str, *, if_status: tuple[str, ...] = (), **changes: object
+        self,
+        job_id: str,
+        *,
+        if_status: tuple[str, ...] = (),
+        failure: dict | None = None,
+        **changes: object,
     ) -> bool:
         allowed = {
             "status",
@@ -260,7 +272,61 @@ class StateStore:
                 AND publication_id IN (SELECT id FROM publications WHERE removed_at IS NULL)""",  # noqa: S608 - allowlisted columns
                 (*changes.values(), job_id, *if_status),
             )
+            if updated.rowcount and failure is not None:
+                connection.execute(
+                    "INSERT OR REPLACE INTO diagnostics VALUES (?, ?, ?, ?)",
+                    (job_id, changes["message"], changes["updated_at"], json.dumps(failure)),
+                )
             return updated.rowcount == 1
+
+    def fail_job(
+        self,
+        job_id: str,
+        exc: Exception,
+        operation: str,
+        *,
+        if_status: tuple[str, ...] = (),
+        **context: str | int,
+    ) -> None:
+        self.update_job(
+            job_id,
+            if_status=if_status,
+            status="failed",
+            paused=0,
+            error=str(exc),
+            message=operation,
+            failure={**failure_details(exc), **context},
+        )
+
+    def record_diagnostic(self, operation: str, exc: Exception) -> str:
+        identifier = f"report-{uuid.uuid4().hex[:12]}"
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO diagnostics VALUES (?, ?, ?, ?)",
+                (identifier, operation, _now(), json.dumps(failure_details(exc))),
+            )
+        return identifier
+
+    def diagnostic(self, identifier: str) -> dict | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM diagnostics WHERE id = ?", (identifier,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "operation": row["operation"],
+            "created_at": row["created_at"],
+            "details": json.loads(row["details_json"]),
+        }
+
+    def recent_import_diagnostics(self) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, operation, created_at FROM diagnostics WHERE id LIKE 'report-%' "
+                "ORDER BY created_at DESC LIMIT 10"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def list_unfinished_speech_jobs(self, provider_id: str) -> list[dict]:
         with self.connect() as connection:

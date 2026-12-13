@@ -34,7 +34,7 @@ from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
 from audiobook.packaging.m4b import audiobook_filename
 from audiobook.providers.google_tts import DEFAULT_VOICE
 from audiobook.providers.openai_draft import OpenAIDraftProvider
-from audiobook.web.desktop_settings import DesktopPreferences, DesktopSettings
+from audiobook.web.desktop_settings import DesktopPreferences, DesktopSettings, KeyName
 
 MEDIA_TYPES = {
     "reference-guide.html": "text/html",
@@ -198,7 +198,7 @@ def desktop_routes(
     def show_settings(request: Request, error: str = "", saved: bool = False):
         keys = {"google": False, "openai": False}
         try:
-            keys = {name: settings.has_key(name) for name in keys}
+            keys = settings.configured_keys("google", "openai")
         except ValueError as exc:
             error = error or str(exc)
         return page(
@@ -226,14 +226,17 @@ def desktop_routes(
                 if workspace_budget_usd is None
                 else DesktopPreferences(workspace_budget_usd=workspace_budget_usd)
             )
-            for name, value, clear in (
+            changes: dict[KeyName, str | None] = {}
+            fields: tuple[tuple[KeyName, str, bool], ...] = (
                 ("google", google_key, clear_google),
                 ("openai", openai_key, clear_openai),
-            ):
+            )
+            for name, value, clear in fields:
                 if clear:
-                    settings.clear_key(name)
+                    changes[name] = None
                 elif value.strip():
-                    settings.save_key(name, value)
+                    changes[name] = value
+            settings.update_keys(changes)
             settings.save_preferences(preferences)
         except ValueError as exc:
             return redirect("/desktop/settings", error=str(exc))
@@ -245,7 +248,46 @@ def desktop_routes(
 
     @router.get("/queue")
     def queue(request: Request, error: str = ""):
-        return page(request, "queue", error=error)
+        return page(
+            request, "queue", error=error, import_failures=service.store.recent_import_diagnostics()
+        )
+
+    @router.get("/diagnostics/{identifier}")
+    def show_diagnostic(request: Request, identifier: str):
+        recorded = service.store.diagnostic(identifier)
+        fields = {"Report ID": identifier}
+        if identifier.startswith("job-"):
+            try:
+                job = service.store.get_job(identifier)
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Report not found") from None
+            if job["status"] != "failed":
+                raise HTTPException(status_code=404, detail="Report not found")
+            fields.update(
+                {
+                    "Job stage": job["stage"],
+                    "Failed at (UTC)": job["updated_at"],
+                    "Progress": f"{job['progress']:.0%}",
+                }
+            )
+            if job["provider_id"]:
+                fields["Provider"] = job["provider_id"]
+            if job["voice_name"]:
+                fields["Voice"] = job["voice_name"]
+        elif recorded is None:
+            raise HTTPException(status_code=404, detail="Report not found")
+        if recorded:
+            fields["Operation"] = recorded["operation"]
+            fields["Failed at (UTC)"] = recorded["created_at"]
+            fields.update(recorded["details"])
+        report = "\n".join(
+            [
+                "Audiobook Studio diagnostic report",
+                "",
+                *(f"{name}: {value}" for name, value in fields.items()),
+            ]
+        )
+        return page(request, "diagnostic", report=report, recorded=recorded is not None)
 
     @router.get("/library/removed")
     def removed_books(request: Request, removed: bool = False):
@@ -355,10 +397,12 @@ def desktop_routes(
                     max_draft_cost=max_draft_cost,
                 )
         except Exception as exc:
+            diagnostic_id = service.store.record_diagnostic("Create book", exc)
             return page(
                 request,
                 "new",
                 error=str(exc),
+                diagnostic_id=diagnostic_id,
                 title=title,
                 author=author,
                 kind=kind,

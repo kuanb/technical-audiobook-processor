@@ -16,6 +16,7 @@ from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.providers.contracts import DraftRequest, SpeechRequest
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
+from audiobook.providers.http import google_error
 from audiobook.providers.mock import MockSpeechProvider
 from audiobook.providers.openai_draft import OpenAIDraftProvider
 from audiobook.providers.registry import ProviderConfig
@@ -23,24 +24,40 @@ from audiobook.web import create_app
 from audiobook.web.desktop_settings import DesktopSettings
 
 
+class FakeKeychain:
+    def __init__(self, values=None):
+        self.values = values or {}
+        self.calls = []
+        self.deny_next_read = False
+
+    def credential(self, action, name, value=""):
+        self.calls.append((action, name))
+        if action == "write":
+            self.values[name] = value
+        elif action == "delete":
+            self.values.pop(name, None)
+        elif action == "status":
+            saved = self.values.get(name)
+            if saved is not None:
+                return json.dumps(
+                    {provider: bool(key) for provider, key in json.loads(saved).items()}
+                )
+        elif action == "read" and self.deny_next_read:
+            self.deny_next_read = False
+            raise ValueError("Keychain access was canceled.")
+        return self.values.get(name)
+
+
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
-    values = {}
-
-    def keychain(_settings, action, name, value=""):
-        if action == "write":
-            values[name] = value
-        elif action == "delete":
-            values.pop(name, None)
-        return values.get(name)
-
-    monkeypatch.setattr(DesktopSettings, "_credential", keychain)
+    keychain = FakeKeychain()
+    monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
     service = ApplicationService(
         AppConfig(workspace=tmp_path, providers=ProviderConfig(speech="mock"))
     )
     app = create_app(service, desktop_token="test-desktop-token", keychain=tmp_path / "helper")
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
-        yield client, service, values
+        yield client, service, keychain.values
 
 
 def _sign_in(client):
@@ -67,9 +84,50 @@ def test_desktop_settings_require_a_local_session_and_never_echo_keys(desktop):
         data={"workspace_budget_usd": "10", "openai_key": "example-only"},
     )
     assert response.status_code == 200 and "Settings saved." in response.text
-    assert values == {"openai": "example-only"}
+    assert json.loads(values["providers-v1"]) == {"openai": "example-only"}
     assert "example-only" not in response.text
     assert "example-only" not in (service.config.workspace / "desktop-settings.json").read_text()
+
+
+def test_cloud_providers_reuse_one_keychain_read_per_session(tmp_path, monkeypatch):
+    keychain = FakeKeychain()
+    monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
+    settings = DesktopSettings(tmp_path, tmp_path / "helper")
+    settings.update_keys({"google": "tts-key", "openai": "draft-key"})
+    assert keychain.calls == [("read", "providers-v1"), ("write", "providers-v1")]
+
+    keychain.calls.clear()
+    reopened = DesktopSettings(tmp_path, tmp_path / "helper")
+    assert reopened.configured_keys("google", "openai") == {"google": True, "openai": True}
+    assert reopened.get_key("openai") == "draft-key"
+    assert reopened.get_key("google") == "tts-key"
+    assert reopened.get_key("openai") == "draft-key"
+    assert keychain.calls == [("status", "providers-v1"), ("read", "providers-v1")]
+    assert not list(tmp_path.iterdir())
+
+
+def test_legacy_keys_migrate_only_on_use_and_removal_clears_both_locations(tmp_path, monkeypatch):
+    keychain = FakeKeychain({"google": "old-tts", "openai": "old-draft"})
+    monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
+    settings = DesktopSettings(tmp_path, tmp_path / "helper")
+    assert settings.configured_keys("google", "openai") == {"google": True, "openai": True}
+    assert not any(action == "read" for action, _ in keychain.calls)
+    keychain.deny_next_read = True
+    with pytest.raises(ValueError, match="canceled"):
+        settings.get_key("openai")
+    assert settings.get_key("openai") == "old-draft"
+    assert ("read", "google") not in keychain.calls
+    assert settings.get_key("google") == "old-tts"
+    assert json.loads(keychain.values["providers-v1"]) == {
+        "openai": "old-draft",
+        "google": "old-tts",
+    }
+    settings.update_keys({"google": None, "openai": "new-draft"})
+    assert "google" not in keychain.values
+    reopened = DesktopSettings(tmp_path, tmp_path / "helper")
+    assert reopened.configured_keys("google", "openai") == {"google": False, "openai": True}
+    assert reopened.get_key("google") is None
+    assert reopened.get_key("openai") == "new-draft"
 
 
 @pytest.mark.skipif(
@@ -208,6 +266,53 @@ def test_desktop_defaults_to_chirp_with_a_key_and_requires_paid_approval(desktop
     client.post("/desktop/settings", data={"workspace_budget_usd": "0"})
     denied = client.post(section, data=approval)
     assert "remaining workspace budget" in denied.text and len(requests) == 2
+
+
+def test_desktop_diagnostics_capture_stage_and_provider_error_without_private_text(
+    desktop, monkeypatch
+):
+    client, service, _ = desktop
+    _sign_in(client)
+    key = "private-chirp-key"
+    source = "A private manuscript line."
+    client.post("/desktop/settings", data={"google_key": key})
+    imported = client.post(
+        "/desktop/new",
+        data={"title": "Sample book"},
+        files={"sources": ("paper.txt", source, "text/plain")},
+    )
+    assert "Review manuscript" in imported.text
+    publication_id = service.list_publications()[0]["id"]
+
+    def reject(*args):
+        raise google_error(400, message="Input contains sentences that are too long.")
+
+    monkeypatch.setattr("audiobook.providers.google_tts.post_json", reject)
+    client.post(
+        f"/desktop/sections/{publication_id}/reading-01/render",
+        data={"voice": "cloud", "run_limit": "0.05", "approve": "true"},
+    )
+    job = next(job for job in service.store.list_jobs() if job["stage"] == "speech")
+    path = f"/desktop/diagnostics/{job['id']}"
+    assert job["status"] == "failed"
+    assert path in client.get("/desktop/queue").text
+    report = client.get(path)
+    assert report.status_code == 200 and "Copy report" in report.text
+    assert "HTTP status: 400" in report.text and "Reason: SENTENCE_TOO_LONG" in report.text
+    assert "Clip: 1 of 1" in report.text and "Input size (UTF-8 bytes): " in report.text
+    assert key not in report.text and source not in report.text
+    assert str(service.config.workspace) not in report.text
+
+    filename = "private-broken.pdf"
+    rejected = client.post("/import", files={"source": (filename, b"invalid", "application/pdf")})
+    assert "Could not import" in rejected.text
+    import_failure = service.store.recent_import_diagnostics()[0]
+    import_path = f"/desktop/diagnostics/{import_failure['id']}"
+    assert import_path in rejected.text
+    assert import_path in client.get("/desktop/queue").text
+    import_report = client.get(import_path)
+    assert "Operation: Import publication" in import_report.text
+    assert filename not in import_report.text
 
 
 def test_desktop_epub_workflow_and_queue_keep_the_studio_sidebar(desktop):

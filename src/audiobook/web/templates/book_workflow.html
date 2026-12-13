@@ -15,7 +15,7 @@
     {% if render_job and render_job.status in ['queued', 'running', 'paused'] %}
       <div class="form-status" role="status"><strong>{{ render_job.status | capitalize }}</strong> · {{ render_job.message }}. <a href="/desktop/queue">Open Processing Queue</a></div>
     {% else %}
-      {% if render_job and render_job.status == 'failed' %}<p class="form-error" role="alert">{{ render_job.error or render_job.message }}</p>{% endif %}
+      {% if render_job and render_job.status == 'failed' %}<p class="form-error" role="alert">{{ render_job.error or render_job.message }} <a href="/desktop/diagnostics/{{ render_job.id }}">Error details</a></p>{% endif %}
       {% if render_ready %}
         {% if scope == 'chapter' and section %}
           {{ render_form('/desktop/sections/' ~ publication.id ~ '/' ~ section.id ~ '/render', 'Generate chapter audio', selected_id) }}

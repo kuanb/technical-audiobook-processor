@@ -131,7 +131,21 @@ for (const form of document.querySelectorAll("[data-render-form]")) {
   });
 }
 
-if (document.body.dataset.jobActive === "true") {
+const diagnosticReport = document.querySelector("[data-diagnostic-report]");
+if (diagnosticReport) {
+  const copyStatus = document.querySelector("[data-copy-status]");
+  document.querySelector("[data-copy-diagnostic]").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(diagnosticReport.value);
+      copyStatus.textContent = "Report copied.";
+    } catch {
+      diagnosticReport.select();
+      copyStatus.textContent = "Press Command-C to copy the selected report.";
+    }
+  });
+}
+
+if (!diagnosticReport && document.body.dataset.jobActive === "true") {
   const initialJobSignature = document.body.dataset.jobSignature;
   const fields = [...document.querySelectorAll(
     ".manuscript-entry textarea, .setup-form input, .setup-form textarea, .setup-form select"

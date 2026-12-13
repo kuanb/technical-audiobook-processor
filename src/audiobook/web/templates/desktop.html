@@ -1,13 +1,13 @@
 {% extends "studio_shell.html" %}
 {% from "job_cards.html" import job_card with context %}
-{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library'}[view] %}
+{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details'}[view] %}
 {% block workspace %}
   <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
   <div class="desktop-content">
     <header class="view-heading"><h1>{{ page_title }}</h1></header>
-    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if error %}<p class="form-error" role="alert">{{ error }}{% if diagnostic_id %} <a href="/desktop/diagnostics/{{ diagnostic_id }}">Error details</a>{% endif %}</p>{% endif %}
     {% if view == 'settings' %}
-      <p class="hint">API keys are stored in your Mac Keychain. The Mac voice works without keys.</p>
+      <p class="hint">Both cloud keys use one Mac Keychain entry. Audiobook Studio can reuse approved access for this session. The Mac voice works without keys.</p>
       {% if saved %}<p class="form-status" role="status">Settings saved.</p>{% endif %}
       <form class="setup-form" action="/desktop/settings" method="post">
         <section class="setup-card">
@@ -111,6 +111,18 @@
           <p class="hint">No removed books.</p>
         {% endfor %}
       </div>
+    {% elif view == 'diagnostic' %}
+      <section class="setup-card diagnostic-report">
+        {% if not recorded %}<p class="hint">Detailed diagnostics are unavailable for this job.</p>{% endif %}
+        <label>Diagnostic report
+          <textarea rows="14" readonly data-diagnostic-report>{{ report }}</textarea>
+        </label>
+        <div class="workflow-actions">
+          <button type="button" class="button primary" data-copy-diagnostic>Copy report</button>
+          <a class="button secondary" href="/desktop/queue">Processing Queue</a>
+          <span class="hint" role="status" data-copy-status></span>
+        </div>
+      </section>
     {% else %}
       <section class="queue-group">
         <h2>In progress</h2>
@@ -118,6 +130,16 @@
           {{ job_card(job, queue=true) }}
         {% else %}<p class="hint">No jobs in progress.</p>{% endfor %}
       </section>
+      {% if import_failures %}
+        <section class="queue-group">
+          <h2>Recent import and draft errors</h2>
+          <ul>
+          {% for failure in import_failures %}
+            <li><a href="/desktop/diagnostics/{{ failure.id }}">{{ failure.operation }} · {{ failure.created_at[:16] | replace('T', ' ') }} UTC</a></li>
+          {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
       <section class="queue-group">
         <h2>Recent jobs</h2>
         {% for job in state.jobs | rejectattr('status', 'in', ['queued', 'running', 'paused']) %}

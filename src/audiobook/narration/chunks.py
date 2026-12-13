@@ -39,27 +39,50 @@ def plan_chunks(
     voice: str,
     max_characters: int = 1_800,
     max_bytes: int | None = None,
+    max_sentence_bytes: int | None = None,
     cache_variant: str = "",
 ) -> tuple[SpeechChunk, ...]:
     if max_characters < 100:
         raise ValueError("max_characters must be at least 100")
     if max_bytes is not None and max_bytes < 4:
         raise ValueError("max_bytes must fit at least one UTF-8 code point")
-    units: list[tuple[str, str]] = []
+    if max_sentence_bytes is not None and max_sentence_bytes < 4:
+        raise ValueError("max_sentence_bytes must fit at least one UTF-8 code point")
+    sentence_bytes = (
+        min(max_bytes or max_sentence_bytes, max_sentence_bytes)
+        if max_sentence_bytes
+        else max_bytes
+    )
+    units: list[tuple[str, str, bool]] = []
     for entry in manuscript.entries:
         sentences = SENTENCE_BOUNDARY.split(entry.text.strip())
         for sentence in sentences:
-            for piece in _split_oversized(sentence, max_characters, max_bytes):
-                units.append((entry.id, piece))
+            parts = _split_oversized(sentence, max_characters, sentence_bytes)
+            for piece in parts:
+                units.append((entry.id, piece, max_sentence_bytes is not None and len(parts) > 1))
 
     groups: list[tuple[list[str], list[str]]] = []
     current_ids: list[str] = []
     current_text: list[str] = []
-    for entry_id, sentence in units:
+    for entry_id, sentence, standalone in units:
         candidate = " ".join([*current_text, sentence])
-        if current_text and _prefix_under_limit(candidate, max_characters, max_bytes) != candidate:
+        # A join across paragraphs without punctuation can turn two short lines
+        # into a single sentence for the speech provider.
+        unfinished = (
+            max_sentence_bytes is not None
+            and current_text
+            and not current_text[-1].endswith((".", "!", "?"))
+        )
+        if current_text and (
+            standalone
+            or unfinished
+            or _prefix_under_limit(candidate, max_characters, max_bytes) != candidate
+        ):
             groups.append((current_ids, current_text))
             current_ids, current_text = [], []
+        if standalone:
+            groups.append(([entry_id], [sentence]))
+            continue
         if entry_id not in current_ids:
             current_ids.append(entry_id)
         current_text.append(sentence)

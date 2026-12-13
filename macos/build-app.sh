@@ -36,6 +36,7 @@ iconutil -c icns "$build_dir/StudioIcon.iconset" -o "$contents/Resources/StudioI
   --name studio-server --paths "$root/src" --distpath "$contents/Resources" \
   --workpath "$build_dir/pyinstaller" --specpath "$build_dir" \
   --collect-data audiobook --collect-data certifi --hidden-import pypdf \
+  --copy-metadata technical-audiobook-processor \
   --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.h11_impl \
   --hidden-import uvicorn.lifespan.on "$root/macos/backend.py"
 
