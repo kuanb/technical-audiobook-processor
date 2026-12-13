@@ -92,6 +92,11 @@ class StateStore:
                 connection.execute(
                     "ALTER TABLE jobs ADD COLUMN actual_cost_known INTEGER NOT NULL DEFAULT 1"
                 )
+            publications = {
+                column["name"] for column in connection.execute("PRAGMA table_info(publications)")
+            }
+            if "removed_at" not in publications:
+                connection.execute("ALTER TABLE publications ADD COLUMN removed_at TEXT")
 
     def save_publication(self, publication: Publication, ir_path: Path) -> None:
         with self.connect() as connection:
@@ -105,7 +110,8 @@ class StateStore:
                     doi=excluded.doi,
                     ir_path=excluded.ir_path,
                     source_sha256=excluded.source_sha256,
-                    imported_at=excluded.imported_at
+                    imported_at=excluded.imported_at,
+                    removed_at=NULL
                 """,
                 (
                     publication.id,
@@ -122,7 +128,7 @@ class StateStore:
     def list_publications(self) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM publications ORDER BY imported_at DESC"
+                "SELECT * FROM publications WHERE removed_at IS NULL ORDER BY imported_at DESC"
             ).fetchall()
         return [
             {
@@ -132,17 +138,53 @@ class StateStore:
             for row in rows
         ]
 
-    def get_publication_record(self, publication_id: str) -> dict:
+    def list_removed_publications(self) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id,title,removed_at FROM publications WHERE removed_at IS NOT NULL "
+                "ORDER BY removed_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def remove_publication(self, publication_id: str) -> None:
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            busy = connection.execute(
+                """SELECT 1 FROM jobs WHERE publication_id = ?
+                AND status IN ('queued', 'running') LIMIT 1""",
+                (publication_id,),
+            ).fetchone()
+            if busy:
+                raise ValueError("Wait for processing to finish before removing this book.")
+            changed = connection.execute(
+                "UPDATE publications SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+                (_now(), publication_id),
+            )
+            if not changed.rowcount:
+                raise KeyError(publication_id)
+
+    def restore_publication(self, publication_id: str) -> None:
+        with self.connect() as connection:
+            changed = connection.execute(
+                "UPDATE publications SET removed_at = NULL WHERE id = ?", (publication_id,)
+            )
+            if not changed.rowcount:
+                raise KeyError(publication_id)
+
+    def get_publication_record(self, publication_id: str, *, include_removed: bool = False) -> dict:
         with self.connect() as connection:
             row = connection.execute(
-                "SELECT * FROM publications WHERE id = ?", (publication_id,)
+                "SELECT * FROM publications WHERE id = ? AND (removed_at IS NULL OR ?)",
+                (publication_id, include_removed),
             ).fetchone()
         if row is None:
             raise KeyError(f"Unknown publication: {publication_id}")
         return dict(row)
 
-    def load_publication(self, publication_id: str) -> Publication:
-        record = self.get_publication_record(publication_id)
+    def load_publication(
+        self, publication_id: str, *, include_removed: bool = False
+    ) -> Publication:
+        record = self.get_publication_record(publication_id, include_removed=include_removed)
         return Publication.from_versioned_json(Path(record["ir_path"]).read_text(encoding="utf-8"))
 
     def create_job(
@@ -157,8 +199,13 @@ class StateStore:
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         now = _now()
         with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            available = connection.execute(
+                "SELECT 1 FROM publications WHERE id = ? AND removed_at IS NULL", (publication_id,)
+            ).fetchone()
+            if not available:
+                raise ValueError("This publication is no longer in the Library.")
             if stage == "book":
-                connection.execute("BEGIN IMMEDIATE")
                 active = connection.execute(
                     """SELECT 1 FROM jobs WHERE publication_id = ? AND stage = 'book'
                     AND status IN ('queued', 'running') LIMIT 1""",
@@ -209,7 +256,8 @@ class StateStore:
         condition = f" AND status IN ({','.join('?' for _ in if_status)})" if if_status else ""
         with self.connect() as connection:
             updated = connection.execute(
-                f"UPDATE jobs SET {columns} WHERE id = ?{condition}",  # noqa: S608 - allowlisted columns
+                f"""UPDATE jobs SET {columns} WHERE id = ?{condition}
+                AND publication_id IN (SELECT id FROM publications WHERE removed_at IS NULL)""",  # noqa: S608 - allowlisted columns
                 (*changes.values(), job_id, *if_status),
             )
             return updated.rowcount == 1
@@ -225,7 +273,11 @@ class StateStore:
 
     def get_job(self, job_id: str) -> dict:
         with self.connect() as connection:
-            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            row = connection.execute(
+                """SELECT jobs.* FROM jobs JOIN publications ON publications.id = jobs.publication_id
+                WHERE jobs.id = ? AND publications.removed_at IS NULL""",
+                (job_id,),
+            ).fetchone()
         if row is None:
             raise KeyError(f"Unknown job: {job_id}")
         job = dict(row)
@@ -236,8 +288,12 @@ class StateStore:
     def list_jobs(self, limit: int = 30) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
-                """SELECT * FROM jobs WHERE status IN ('queued', 'running', 'paused')
-                OR id IN (SELECT id FROM jobs ORDER BY updated_at DESC LIMIT ?)
+                """WITH visible AS (
+                    SELECT jobs.* FROM jobs JOIN publications ON publications.id = jobs.publication_id
+                    WHERE publications.removed_at IS NULL
+                )
+                SELECT * FROM visible WHERE status IN ('queued', 'running', 'paused')
+                OR id IN (SELECT id FROM visible ORDER BY updated_at DESC LIMIT ?)
                 ORDER BY updated_at DESC""",
                 (limit,),
             ).fetchall()
@@ -271,6 +327,9 @@ class StateStore:
     def list_activity(self, limit: int = 40) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM activity ORDER BY id DESC LIMIT ?", (limit,)
+                """SELECT activity.* FROM activity
+                LEFT JOIN publications ON publications.id = activity.publication_id
+                WHERE publications.removed_at IS NULL ORDER BY activity.id DESC LIMIT ?""",
+                (limit,),
             ).fetchall()
         return [dict(row) for row in rows]

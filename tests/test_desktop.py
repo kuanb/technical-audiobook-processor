@@ -347,5 +347,138 @@ def test_openai_drafts_obey_manual_opt_in_and_usage_is_reconciled(desktop, monke
     data["max_draft_cost"] = "0.04"
     rendered = client.post("/desktop/new", data=data, files=files)
     assert rendered.status_code == 200 and "Reviewed draft." in rendered.text
+    assert "Summary draft" in rendered.text and "Original prose" not in rendered.text
     assert len(calls) == 1
     assert service.speech_budget.summary()["total_micros"] == 100
+
+    # Restore from the metadata shape used by the original summary-only feature.
+    summary_id = service.list_publications()[0]["id"]
+    project = next((service.config.workspace / "intake").glob("*/project.json"))
+    project.write_text(
+        json.dumps({"publication_id": summary_id, "brief": data["brief"], "kind": "collection"})
+    )
+    manifest_path = project.with_name("manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_text(json.dumps({**manifest, "title": data["title"]}))
+    assert "Create original text edition" in client.get(f"/?publication_id={summary_id}").text
+    recovered = client.post(f"/desktop/books/{summary_id}/original")
+    assert "Source prose stays separate." in recovered.text
+    assert "Reviewed draft." not in recovered.text and "Open OpenAI summary" in recovered.text
+    assert client.post(f"/desktop/books/{summary_id}/original").url == recovered.url
+    assert len(service.list_publications()) == 2 and len(calls) == 1
+
+
+def test_technical_paper_can_keep_structured_original_and_openai_summary(
+    desktop, jats_path, monkeypatch
+):
+    from audiobook.providers.contracts import DraftResult, ProviderUsage
+
+    client, service, _ = desktop
+    _sign_in(client)
+    client.post("/desktop/settings", data={"openai_key": "test-key"})
+    requests = []
+
+    def draft(_provider, request):
+        requests.append(request)
+        return DraftResult(
+            paragraphs=("A separate short draft.",),
+            usage=ProviderUsage(cost_usd=0.0001),
+        )
+
+    monkeypatch.setattr(OpenAIDraftProvider, "draft", draft)
+    result = client.post(
+        "/desktop/new",
+        files={"sources": ("paper.xml", jats_path.read_bytes())},
+        data={"kind": "paper", "edition": "both", "max_draft_cost": "1"},
+    )
+    assert result.status_code == 200 and "Path flexibility preserves prose" in result.text
+    assert "Editorial insert" in result.text and "A separate short draft." not in result.text
+    assert len(requests) == 1 and "Path flexibility preserves prose" in requests[0].source_text
+    original_id = result.url.params["publication_id"]
+    original = service.load_manuscript(original_id, "sec008")
+    assert original.replacements
+    summary = next(item for item in service.list_publications() if item["id"] != original_id)
+    assert summary["title"].endswith(" — OpenAI summary")
+    summary_view = client.get(f"/?publication_id={summary['id']}")
+    assert (
+        "A separate short draft." in summary_view.text and "Open original text" in summary_view.text
+    )
+    assert "Path flexibility preserves prose" not in summary_view.text
+    assert f'publication_id={summary["id"]}">Open OpenAI summary' in result.text
+
+
+def test_remove_and_restore_library_item_with_its_manuscript(desktop):
+    client, service, _ = desktop
+    _sign_in(client)
+    added = client.post(
+        "/desktop/new",
+        data={"title": "Keep the manuscript"},
+        files={"sources": ("Reading.txt", b"Retain this text.", "text/plain")},
+    )
+    publication_id = added.url.params["publication_id"]
+    book_url = f"/desktop/books/{publication_id}"
+    assert f"{book_url}/remove" in client.get("/").text
+    assert "Cancel" in client.get(f"{book_url}/remove").text
+    job_id = service.queue_local_speech(publication_id, "reading-01")
+    assert "Wait for processing to finish" in client.post(f"{book_url}/remove").text
+    service.pause_speech_job(job_id)
+    removed = client.post(f"{book_url}/remove")
+    assert removed.url.path == "/desktop/library/removed"
+    assert "Book removed from Library." in removed.text
+    assert not service.list_publications() and not service.state()["jobs"]
+    assert service.manuscript_path(publication_id, "reading-01").is_file()
+    assert client.get(book_url).status_code == 404
+    assert client.post(f"/jobs/{job_id}/resume").status_code == 200
+    assert not service.state()["jobs"]
+    restored = client.post(f"{book_url}/restore")
+    assert "Retain this text." in restored.text
+    assert service.store.get_job(job_id)["status"] == "paused"
+
+
+def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    client, service, _ = desktop
+    _sign_in(client)
+    client.post("/import", files={"source": ("other-paper.xml", jats_path.read_bytes())})
+
+    blank = PdfWriter()
+    blank.add_blank_page(300, 300)
+    blank_pdf = io.BytesIO()
+    blank.write(blank_pdf)
+    error = client.post("/import", files={"source": ("scan.pdf", blank_pdf.getvalue())})
+    assert error.url.path == "/" and not error.url.params.get("publication_id")
+    assert "Could not import scan.pdf" in error.text and "no selectable text" in error.text
+    assert '<h1 id="library-title">Library</h1>' in error.text
+    assert "Book workflow" not in error.text and 'class="book-row selected"' not in error.text
+    assert len(service.list_publications()) == 1
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(300, 300)
+    writer.add_metadata({"/Title": "PDF text as written"})
+    key = NameObject
+    page[key("/Resources")] = DictionaryObject(
+        {
+            key("/Font"): DictionaryObject(
+                {
+                    key("/F1"): DictionaryObject(
+                        {
+                            key("/Type"): key("/Font"),
+                            key("/Subtype"): key("/Type1"),
+                            key("/BaseFont"): key("/Helvetica"),
+                        }
+                    ),
+                }
+            )
+        }
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 20 270 Td (Read this page exactly.) Tj ET")
+    page.replace_contents(stream)
+    pdf = io.BytesIO()
+    writer.write(pdf)
+    imported = client.post("/import", files={"source": ("paper.pdf", pdf.getvalue())})
+    assert "PDF text as written" in imported.text and "Could not import" not in imported.text
+    publication_id = imported.url.params["publication_id"]
+    assert service.load_manuscript(publication_id, "reading-01").text == "Read this page exactly."

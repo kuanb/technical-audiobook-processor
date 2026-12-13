@@ -17,7 +17,12 @@ from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import Publication, Section
 from audiobook.orchestration.book import book_audio_path
-from audiobook.orchestration.intake import READING_FORMATS, create_project
+from audiobook.orchestration.intake import (
+    READING_FORMATS,
+    Edition,
+    create_project,
+    recover_original,
+)
 from audiobook.orchestration.library import (
     book_exports,
     cloud_speech,
@@ -242,6 +247,44 @@ def desktop_routes(
     def queue(request: Request, error: str = ""):
         return page(request, "queue", error=error)
 
+    @router.get("/library/removed")
+    def removed_books(request: Request, removed: bool = False):
+        return page(
+            request, "removed", books=service.store.list_removed_publications(), removed=removed
+        )
+
+    @router.get("/books/{publication_id}/remove")
+    def confirm_remove(request: Request, publication_id: str):
+        return page(request, "remove", book=publication_for(publication_id))
+
+    @router.post("/books/{publication_id}/remove")
+    def remove_book(request: Request, publication_id: str):
+        publication = publication_for(publication_id)
+        try:
+            service.store.remove_publication(publication.id)
+        except ValueError as exc:
+            return page(request, "remove", book=publication, error=str(exc))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Book not found") from exc
+        return redirect("/desktop/library/removed", removed="true")
+
+    @router.post("/books/{publication_id}/restore")
+    def restore_book(publication_id: str):
+        try:
+            service.store.restore_publication(publication_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Book not found") from exc
+        return redirect("/", publication_id=publication_id)
+
+    @router.post("/books/{publication_id}/original")
+    def original_edition(publication_id: str):
+        publication = publication_for(publication_id)
+        try:
+            original = recover_original(service, publication.id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return redirect("/", publication_id=publication.id, error=str(exc))
+        return redirect("/", publication_id=original.id)
+
     @router.post("/new")
     def add_book(
         request: Request,
@@ -250,15 +293,17 @@ def desktop_routes(
         title: str = Form(""),
         author: str = Form(""),
         brief: str = Form(""),
+        edition: Edition | None = Form(None),
         cloud_draft: bool = Form(False),
         max_draft_cost: float = Form(0),
     ):
+        edition = edition or ("summary" if cloud_draft else "original")
         try:
             if len(brief) > 10_000 or len(title) > 250 or len(author) > 250:
                 raise ValueError("Shorten the title, author, or listening brief.")
             provider = None
             budget = None
-            if cloud_draft:
+            if edition != "original":
                 preferences = settings.preferences()
                 if (
                     not math.isfinite(max_draft_cost)
@@ -304,6 +349,7 @@ def desktop_routes(
                     author=author,
                     kind=kind,
                     sources=tuple(paths),
+                    edition=edition,
                     draft_provider=provider,
                     budget=budget,
                     max_draft_cost=max_draft_cost,
@@ -317,7 +363,7 @@ def desktop_routes(
                 author=author,
                 kind=kind,
                 brief=brief,
-                cloud_draft=cloud_draft,
+                edition=edition,
                 max_draft_cost=max_draft_cost,
             )
         return redirect("/", publication_id=publication.id)
