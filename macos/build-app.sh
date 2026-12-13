@@ -49,6 +49,9 @@ metadata_dir=$(basename "$(dirname "$metadata")")
   --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.h11_impl \
   --hidden-import uvicorn.lifespan.on "$root/macos/backend.py"
 
+# PyInstaller also collects install metadata when it sees importlib.metadata.version.
+rm -f "$contents/Resources/studio-server/_internal/$metadata_dir/direct_url.json"
+
 cp "$build_dir/media/bin/"{ffmpeg,ffprobe} "$contents/Resources/media/"
 cp "$build_dir/ffmpeg-8.1.2/COPYING.LGPLv2.1" "$contents/Resources/media/FFmpeg-LICENSE"
 cp "$build_dir/lame-3.100/COPYING" "$contents/Resources/media/LAME-LICENSE"
