@@ -39,7 +39,13 @@
                   <h2><a href="/?publication_id={{ item.id }}">{{ item.title }}</a></h2>
                   {% if item.authors %}<p class="hint">{{ item.authors | join(', ') }}</p>{% endif %}
                 </div>
-                <a class="button secondary" href="/desktop/books/{{ item.id }}/remove" aria-label="Remove {{ item.title }} from Library">Remove</a>
+                <div class="workflow-actions">
+                  {% set audio = library_audio.get(item.id) %}
+                  {% if audio %}
+                    <a class="button secondary" href="/?publication_id={{ item.id }}&amp;step=export#{{ audio.id }}">Listen · {{ '%d:%02d' | format(audio.seconds // 60, audio.seconds % 60) }}</a>
+                  {% endif %}
+                  <a class="button secondary" href="/desktop/books/{{ item.id }}/remove" aria-label="Remove {{ item.title }} from Library">Remove</a>
+                </div>
               </article>
             {% else %}
               <p class="hint">Import a JATS XML, EPUB, or text PDF to start your library.</p>
@@ -109,6 +115,17 @@
                 {% if book_ready or manuscript %}<a class="button {{ 'primary' if book_ready else 'secondary' }}" href="/?{{ book_query }}&amp;step=audio{{ '&scope=chapter' if not book_ready }}">Continue to audio</a>{% endif %}
               </div>
               {% if publication.sections | length > 1 %}{{ chapter_picker(publication, section, 'review') }}{% endif %}
+              {% if section %}
+                <details class="chapter-title-editor">
+                  <summary>Edit chapter title</summary>
+                  <form class="setup-card setup-form" action="/desktop/books/{{ publication.id }}/sections/{{ section.id }}/title" method="post">
+                    <label>Chapter title
+                      <input name="title" value="{{ section.title }}" maxlength="{{ max_title_length }}" required>
+                    </label>
+                    <button class="button primary">Save title</button>
+                  </form>
+                </details>
+              {% endif %}
             </section>
           {% else %}
             <nav class="section-strip" aria-label="Publication sections">

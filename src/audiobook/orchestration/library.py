@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from audiobook.domain.models import Publication, Section
+from audiobook.domain.titles import clean_source_title
 from audiobook.orchestration.book import BookExport, book_audio_path, export_book
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.speech import SectionBusy, section_render_lock
@@ -145,7 +146,7 @@ def book_exports(directory: Path, store: StateStore) -> list[dict]:
             exports.append(
                 {
                     "id": file.parent.name,
-                    "title": manifest["title"],
+                    "title": clean_source_title(manifest["title"]) or "Audiobook",
                     "chapter_count": len(manifest["chapters"]),
                     "seconds": last["end_ms"] // 1_000,
                     "modified": file.stat().st_mtime,

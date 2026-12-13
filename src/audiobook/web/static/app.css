@@ -94,6 +94,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .form-status { background: color-mix(in srgb, #7ed2c6 18%, var(--surface)); }
 .form-status a { color: var(--text); }
 .book-exports { display: grid; gap: 12px; }
+.book-exports article { scroll-margin-block-start: 16px; }
+.chapter-title-editor { margin-top: 14px; }
+.chapter-title-editor summary { cursor: pointer; color: var(--accent); }
+.chapter-title-editor form { margin-top: 10px; }
+.job-top .job-publication { display: block; margin-block: 3px; color: inherit; overflow-wrap: anywhere; }
 
 .studio-desktop .app-shell { grid-template-columns: 224px minmax(0, 1fr) 270px; }
 .studio-desktop .sidebar nav a { text-decoration: none; }

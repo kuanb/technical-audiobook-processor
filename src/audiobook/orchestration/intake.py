@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import uuid4
 
 from audiobook.domain.models import ParagraphBlock, Publication
+from audiobook.domain.titles import pdf_reading_title
 from audiobook.ingestion import ingest
 from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
 from audiobook.orchestration.library import narrated_sections
@@ -32,7 +33,7 @@ Edition = Literal["original", "summary", "both"]
 SUMMARY_SUFFIX = " — OpenAI summary"
 
 
-def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str | None, tuple[ReadingPart, ...]]:
+def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str, tuple[ReadingPart, ...]]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -60,7 +61,8 @@ def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str | None, tuple[R
         raise ValueError(
             f"{path.name} has no selectable text. Import the publisher’s JATS XML or an OCR copy."
         )
-    return (reader.metadata.title if reader.metadata else None), tuple(parts)
+    metadata = reader.metadata.title if reader.metadata else None
+    return pdf_reading_title(metadata, page_text[1], path.stem), tuple(parts)
 
 
 def _source(path: Path, ocr_helper: Path | None) -> tuple[str, str, tuple[ReadingPart, ...]]:
@@ -81,8 +83,7 @@ def _source(path: Path, ocr_helper: Path | None) -> tuple[str, str, tuple[Readin
         title = publication.metadata.title
         author = ", ".join(publication.metadata.authors) or author
     elif suffix == ".pdf":
-        pdf_title, parts = _pdf_parts(path, ocr_helper)
-        title = pdf_title.strip() if pdf_title and pdf_title.strip() else title
+        title, parts = _pdf_parts(path, ocr_helper)
     elif suffix in {".txt", ".md"}:
         text = path.read_text(encoding="utf-8-sig").strip()
         paragraphs = tuple(p.strip() for p in re.split(r"\n\s*\n", text) if p.strip())

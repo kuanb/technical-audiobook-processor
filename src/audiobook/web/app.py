@@ -13,9 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
+from audiobook.domain.titles import MAX_TITLE_LENGTH
 from audiobook.ingestion.epub import read_epub_image
 from audiobook.orchestration.intake import create_project, edition_details
-from audiobook.orchestration.library import recover_interrupted_books
+from audiobook.orchestration.library import book_exports, recover_interrupted_books
 from audiobook.orchestration.service import ApplicationService
 from audiobook.web.desktop_routes import (
     AudioScope,
@@ -169,6 +170,7 @@ def create_app(
             except KeyError:
                 publication = None
         workflow = {}
+        library_audio = {}
         if desktop_settings is not None and publication is not None:
             workflow = book_workflow(
                 service,
@@ -182,6 +184,11 @@ def create_app(
                 run_limit=run_limit,
             )
             workflow.update(edition_details(service, publication.id))
+        elif desktop_enabled:
+            for item in publications:
+                exports = book_exports(service.publication_directory(item["id"]), service.store)
+                if exports:
+                    library_audio[item["id"]] = exports[0]
         return templates.TemplateResponse(
             request,
             "index.html",
@@ -201,6 +208,8 @@ def create_app(
                 "import_file_name": import_file_name,
                 "diagnostic_id": diagnostic_id,
                 "desktop_enabled": desktop_enabled,
+                "library_audio": library_audio,
+                "max_title_length": MAX_TITLE_LENGTH,
                 "step": step,
                 "scope": scope,
                 **workflow,

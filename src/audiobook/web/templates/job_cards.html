@@ -6,9 +6,9 @@
       <span class="job-icon {{ job.status }}" aria-hidden="true">{{ '✓' if job.status == 'completed' else '!' if job.status == 'failed' else '◷' }}</span>
       <div>
         <strong>{{ {'book': 'Audiobook generation', 'editorial': 'Manuscript preparation', 'speech': 'Chapter audio'}.get(job.stage, job.stage | title) if queue else job.stage | title }}</strong>
-        {% if queue %}
+        {% if queue or (desktop_enabled and job.stage == 'book') %}
           {% set item = state.publications | selectattr('id', 'equalto', job.publication_id) | first | default(none) %}
-          {% if item %}<a href="/?publication_id={{ item.id | urlencode }}{% if job.section_id %}&amp;section_id={{ job.section_id | urlencode }}{% endif %}{% if job.stage in ['book', 'speech'] %}&amp;step={{ 'export' if job.stage == 'book' and job.status == 'completed' else 'audio' }}{% if job.stage == 'speech' %}&amp;scope=chapter{% endif %}{% endif %}">{{ item.title }}</a>{% endif %}
+          {% if item %}<a class="job-publication" href="/?publication_id={{ item.id | urlencode }}{% if job.section_id %}&amp;section_id={{ job.section_id | urlencode }}{% endif %}{% if job.stage in ['book', 'speech'] %}&amp;step={{ 'export' if job.stage == 'book' and job.status == 'completed' else 'audio' }}{% if job.stage == 'speech' %}&amp;scope=chapter{% endif %}{% endif %}">{{ item.title }}</a>{% endif %}
         {% endif %}
         <small>{% if job.stage in ['speech', 'book'] and job.provider_id %}{{ speech_model(job.provider_id, job.voice_name) }} · {% endif %}{{ job.message }}</small>
       </div>

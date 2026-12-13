@@ -77,6 +77,12 @@ class StateStore:
                     created_at TEXT NOT NULL,
                     details_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS section_titles (
+                    publication_id TEXT NOT NULL REFERENCES publications(id),
+                    section_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    PRIMARY KEY (publication_id, section_id)
+                );
                 CREATE TABLE IF NOT EXISTS speech_spending (
                     batch_id TEXT NOT NULL,
                     request_id TEXT NOT NULL,
@@ -193,6 +199,26 @@ class StateStore:
     ) -> Publication:
         record = self.get_publication_record(publication_id, include_removed=include_removed)
         return Publication.from_versioned_json(Path(record["ir_path"]).read_text(encoding="utf-8"))
+
+    def section_titles(self, publication_id: str) -> dict[str, str]:
+        with self.connect() as connection:
+            return dict(
+                connection.execute(
+                    "SELECT section_id, title FROM section_titles WHERE publication_id = ?",
+                    (publication_id,),
+                ).fetchall()
+            )
+
+    def set_section_title(self, publication_id: str, section_id: str, title: str) -> None:
+        with self.connect() as connection:
+            result = connection.execute(
+                """INSERT INTO section_titles (publication_id, section_id, title)
+                   SELECT id, ?, ? FROM publications WHERE id = ? AND removed_at IS NULL
+                   ON CONFLICT(publication_id, section_id) DO UPDATE SET title = excluded.title""",
+                (section_id, title, publication_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(publication_id)
 
     def create_job(
         self,
