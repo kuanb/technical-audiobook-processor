@@ -79,6 +79,10 @@ Export reads retained WAV clips, normalizes the narration, and encodes once. A m
 
 EPUB ingestion follows the primary OPF spine, uses EPUB 3 navigation titles where a chapter has no heading, and preserves nested headings, linked notes, captions and structured tables. The studio serves embedded figures from the retained archive. The importer rejects DRM and unsafe ZIP paths, and leaves font obfuscation intact. JATS XML has the strongest extraction fidelity. A PDF without matching structured XML is retained as a visual source but intentionally fails with an explicit diagnostic; generalized academic PDF extraction is not part of this narrow slice.
 
+### Build a reading anthology
+
+`audiobook build-anthology <manifest.json> --output <collection.epub>` packages reviewed narration into an EPUB with one chapter per included reading, nested contents, and source notes. A manifest records access, coverage and rights for each reading, including unavailable entries. It uses `id`, `title`, `editor`, `edition_date`, `description`, and a `readings` list. Readings provide `id`, `title`, `author`, `date`, `source_url`, `access`, `coverage`, `rights`, `mode`, and `parts` with narration paragraphs and optional headings and source links. The same manifest builds the same EPUB, and revised manifests receive a separate publication ID. Import the generated EPUB and use its section IDs with the existing prepare, synthesize and export commands.
+
 ## Development
 
 ```bash

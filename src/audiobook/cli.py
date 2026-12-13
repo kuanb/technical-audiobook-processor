@@ -16,6 +16,7 @@ from audiobook.domain.models import ParagraphBlock
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
 from audiobook.orchestration.spending import MICROS_PER_USD
+from audiobook.packaging.anthology import AnthologyManifest, build_anthology_epub
 from audiobook.packaging.audio import AudioPackagingError
 from audiobook.providers.contracts import (
     EditorialDetail,
@@ -34,6 +35,21 @@ app = typer.Typer(
 
 def _service(workspace: Path | None = None) -> ApplicationService:
     return ApplicationService(AppConfig.from_env(workspace))
+
+
+@app.command("build-anthology")
+def build_anthology(
+    manifest: Annotated[Path, typer.Argument(exists=True, dir_okay=False, resolve_path=True)],
+    output: Annotated[Path, typer.Option("--output", dir_okay=False, resolve_path=True)],
+) -> None:
+    """Package reviewed multi-source narration and provenance into a local EPUB."""
+    try:
+        book = AnthologyManifest.model_validate_json(manifest.read_bytes())
+        path = build_anthology_epub(book, output)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Anthology build failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(path)
 
 
 @app.command("import")
