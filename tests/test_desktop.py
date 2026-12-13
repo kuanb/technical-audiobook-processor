@@ -180,6 +180,40 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
     assert f"filename*=utf-8''{quote(filename)}" in downloaded.headers["content-disposition"]
     assert client.get(f"{export}/unrelated.m4b").status_code == 404
 
+    # Two publications can have the same title while only one has a ready audiobook.
+    client.post(
+        "/desktop/new",
+        data={"title": publication.metadata.title},
+        files={"sources": ("Other.txt", b"Different reading.", "text/plain")},
+    )
+    other_id = next(
+        item["id"] for item in service.list_publications() if item["id"] != publication_id
+    )
+    library = client.get("/").text
+    assert f"/?publication_id={publication_id}&amp;step=export#{audio_path.parent.name}" in library
+    assert "Listen · " in library
+    assert f"/?publication_id={other_id}&amp;step=export" not in library
+    other_export = client.get(f"/?publication_id={other_id}&step=export").text
+    assert "No audiobook export for this book yet" in other_export
+    assert "Browse Library" in other_export
+    assert f'href="/?publication_id={publication_id}&amp;step=export"' in other_export
+
+    raw_path = Path(service.store.get_publication_record(publication_id)["ir_path"])
+    raw_ir = raw_path.read_bytes()
+    original = service.load_manuscript(publication_id, "reading-01")
+    title_endpoint = f"{base}/sections/reading-01/title"
+    assert "Enter a chapter title" in client.post(title_endpoint, data={"title": "  "}).text
+    renamed = client.post(title_endpoint, data={"title": " Clear  chapter title "})
+    assert renamed.status_code == 200 and "Clear chapter title" in renamed.text
+    restarted = ApplicationService(service.config)
+    assert (
+        restarted.load_publication(publication_id).section("reading-01").title
+        == "Clear chapter title"
+    )
+    assert restarted.load_manuscript(publication_id, "reading-01").entries == original.entries
+    assert raw_path.read_bytes() == raw_ir
+    assert client.get(f"{export}/audiobook.m4b").content == audio_path.read_bytes()
+
     # Reproduce the saved export layout of previous versions.
     audio_path.rename(audio_path.with_name("audiobook.m4b"))
     manifest["audio_file"] = "audiobook.m4b"
@@ -350,7 +384,7 @@ def test_desktop_epub_workflow_and_queue_keep_the_studio_sidebar(desktop):
     audio = f"{review}&step=audio"
     export = f"{review}&step=export"
     assert "Prepare the manuscript first" in client.get(audio).text
-    assert "No audiobook export yet" in client.get(export).text
+    assert "No audiobook export for this book yet" in client.get(export).text
 
     prepared = client.post(
         f"/desktop/books/{publication_id}/prepare", data={"section_id": "second"}
@@ -562,7 +596,11 @@ def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path,
 
     writer = PdfWriter()
     page = writer.add_blank_page(300, 300)
-    writer.add_metadata({"/Title": "PDF text as written"})
+    writer.add_metadata(
+        {
+            "/Title": "PDF text as written<article-title>Reviewed book</article-title><contrib-group>Author</contrib-group>"
+        }
+    )
     key = NameObject
     page[key("/Resources")] = DictionaryObject(
         {
@@ -586,6 +624,7 @@ def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path,
     writer.write(pdf)
     imported = client.post("/import", files={"source": ("paper.pdf", pdf.getvalue())})
     assert "PDF text as written" in imported.text and "Could not import" not in imported.text
+    assert "Reviewed book" not in imported.text
     publication_id = imported.url.params["publication_id"]
     assert service.load_manuscript(publication_id, "reading-01").text == "Read this page exactly."
 

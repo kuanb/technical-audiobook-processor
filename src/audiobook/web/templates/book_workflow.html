@@ -45,7 +45,7 @@
       <div class="book-exports">
         {% for export in exports %}
           {% set base = '/desktop/books/' ~ publication.id ~ '/' ~ export.id %}
-          <article class="setup-card" data-audio-player>
+          <article class="setup-card" id="{{ export.id }}" data-audio-player>
             <h3>{{ export.title }}</h3>
             <p>{{ export.chapter_count }} {{ 'chapter' if export.chapter_count == 1 else 'chapters' }} · {{ '%d:%02d' | format(export.seconds // 60, export.seconds % 60) }}</p>
             {% for narration in export.voices %}<p>{{ speech_model(narration.provider, narration.voice) }} · {{ narration.voice }}</p>{% endfor %}
@@ -65,9 +65,12 @@
           <p>The M4B will appear here when generation finishes.</p>
           <a class="button secondary" href="/desktop/queue">Open Processing Queue</a>
         {% else %}
-          <h3>No audiobook export yet</h3>
+          <h3>No audiobook export for this book yet</h3>
           <p>Generate audio for the whole book to create a downloadable M4B and chapter guide.</p>
-          <a class="button primary" href="/?{{ book_query }}&amp;step=audio">Generate audiobook</a>
+          <div class="workflow-actions">
+            <a class="button primary" href="/?{{ book_query }}&amp;step=audio">Generate audiobook</a>
+            <a class="button secondary" href="/#library-title">Browse Library</a>
+          </div>
         {% endif %}
       </div>
     {% endif %}

@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import Publication, Section
+from audiobook.domain.titles import clean_source_title
 from audiobook.orchestration.book import book_audio_path
 from audiobook.orchestration.intake import (
     READING_FORMATS,
@@ -295,6 +296,20 @@ def desktop_routes(
             request, "removed", books=service.store.list_removed_publications(), removed=removed
         )
 
+    @router.post("/books/{publication_id}/sections/{section_id}/title")
+    def rename_chapter(publication_id: str, section_id: str, title: str = Form(...)):
+        publication = publication_for(publication_id)
+        section = section_for(publication, section_id)
+        try:
+            service.rename_chapter(publication.id, section.id, title)
+        except ValueError as exc:
+            return redirect(
+                "/", publication_id=publication.id, section_id=section.id, error=str(exc)
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Book not found") from exc
+        return redirect("/", publication_id=publication.id, section_id=section.id)
+
     @router.get("/books/{publication_id}/remove")
     def confirm_remove(request: Request, publication_id: str):
         return page(request, "remove", book=publication_for(publication_id))
@@ -547,9 +562,8 @@ def desktop_routes(
                 path = book_audio_path(directory, manifest)
                 if filename not in {"audiobook.m4b", path.name}:
                     raise ValueError("Invalid audiobook name")
-                download_name = audiobook_filename(
-                    manifest.get("title", publication.metadata.title)
-                )
+                title = clean_source_title(manifest.get("title", "")) or publication.metadata.title
+                download_name = audiobook_filename(title)
             except (AttributeError, OSError, TypeError, ValueError) as exc:
                 raise HTTPException(status_code=404, detail="Export not found") from exc
             return FileResponse(

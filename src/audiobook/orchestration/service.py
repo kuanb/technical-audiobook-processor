@@ -23,6 +23,7 @@ from audiobook.domain.models import (
     SpeechChunk,
     TableBlock,
 )
+from audiobook.domain.titles import MAX_TITLE_LENGTH, clean_source_title
 from audiobook.editorial import assemble_manuscript
 from audiobook.editorial.manuscript import preserve_manuscript_edits
 from audiobook.ingestion import ingest
@@ -157,10 +158,37 @@ class ApplicationService:
         )
 
     def list_publications(self) -> list[dict]:
-        return self.store.list_publications()
+        publications = self.store.list_publications()
+        for item in publications:
+            item["title"] = clean_source_title(item["title"]) or "Untitled publication"
+        return publications
 
     def load_publication(self, publication_id: str) -> Publication:
-        return self.store.load_publication(publication_id)
+        publication = self.store.load_publication(publication_id)
+        titles = self.store.section_titles(publication_id)
+        sections = tuple(
+            section.model_copy(
+                update={
+                    "title": titles.get(section.id)
+                    or clean_source_title(section.title)
+                    or "Untitled chapter"
+                }
+            )
+            for section in publication.sections
+        )
+        metadata = publication.metadata.model_copy(
+            update={
+                "title": clean_source_title(publication.metadata.title) or "Untitled publication"
+            }
+        )
+        return publication.model_copy(update={"metadata": metadata, "sections": sections})
+
+    def rename_chapter(self, publication_id: str, section_id: str, title: str) -> None:
+        section = self.load_publication(publication_id).section(section_id)
+        title = " ".join(title.split())
+        if not 0 < len(title) <= MAX_TITLE_LENGTH:
+            raise ValueError(f"Enter a chapter title between 1 and {MAX_TITLE_LENGTH} characters.")
+        self.store.set_section_title(publication_id, section.id, title)
 
     def manuscript_path(self, publication_id: str, section_id: str) -> Path:
         return (
@@ -169,7 +197,12 @@ class ApplicationService:
 
     def load_manuscript(self, publication_id: str, section_id: str) -> NarrationManuscript | None:
         path = self.manuscript_path(publication_id, section_id)
-        return NarrationManuscript.model_validate_json(path.read_text()) if path.is_file() else None
+        if not path.is_file():
+            return None
+        manuscript = NarrationManuscript.model_validate_json(path.read_text())
+        override = self.store.section_titles(publication_id).get(section_id)
+        manuscript.title = override or clean_source_title(manuscript.title) or "Untitled chapter"
+        return manuscript
 
     def save_manuscript(self, manuscript: NarrationManuscript) -> None:
         manuscript.updated_at = datetime.now(UTC)
@@ -590,10 +623,16 @@ class ApplicationService:
         return new_id
 
     def state(self) -> dict:
+        activity = self.store.list_activity()
+        for item in activity:
+            for prefix in ("Prepared ", "Exported audio for "):
+                if item["message"].startswith(prefix):
+                    item["message"] = prefix + clean_source_title(item["message"][len(prefix) :])
+                    break
         return {
-            "publications": self.store.list_publications(),
+            "publications": self.list_publications(),
             "jobs": self.store.list_jobs(),
-            "activity": self.store.list_activity(),
+            "activity": activity,
             "providers": {
                 "editorial": self.providers.editorial.capabilities.model_dump(),
                 "speech": self.providers.speech.capabilities.model_dump(),
