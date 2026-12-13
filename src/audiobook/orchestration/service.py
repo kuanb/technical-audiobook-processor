@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import shutil
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from audiobook.domain.models import (
     Publication,
     RenderedSection,
     Section,
+    SpeechChunk,
     TableBlock,
 )
 from audiobook.editorial import assemble_manuscript
@@ -29,7 +31,9 @@ from audiobook.orchestration.speech import (
     SectionBusy,
     SectionSpeechPlan,
     build_speech_plan,
+    estimate_missing_clips,
     section_render_lock,
+    split_speech_clip,
     valid_wav,
 )
 from audiobook.orchestration.spending import SpeechBudget, SpeechReservation
@@ -306,11 +310,7 @@ class ApplicationService:
         plan = self._speech_plan(manuscript)
         self._check_budget(plan.estimated_cost_usd)
         if not capabilities.local:
-            estimates = {
-                clip.request.request_id: clip.estimated_cost_usd
-                for clip in plan.clips
-                if not clip.cached
-            }
+            estimates = estimate_missing_clips(plan.clips)
             if estimates:
                 with self.speech_budget.reserve(
                     capabilities.provider_id,
@@ -342,10 +342,6 @@ class ApplicationService:
         )
         diagnostic_context: dict[str, str | int] = {"Phase": "Planning speech"}
         try:
-            _write_atomic(
-                plan.manifest_path,
-                json.dumps([clip.chunk.model_dump(mode="json") for clip in plan.clips], indent=2),
-            )
             self.store.update_job(
                 job_id,
                 status="running",
@@ -354,12 +350,20 @@ class ApplicationService:
                 estimated_cost_usd=plan.estimated_cost_usd,
             )
             clip_paths = []
+            rendered_chunks: list[SpeechChunk] = []
+            pending = deque(plan.clips)
+            total_characters = sum(len(clip.request.text) for clip in pending)
+            rendered_characters = 0
+            estimated_cost = plan.estimated_cost_usd
             actual_cost = 0.0
             actual_cost_known = True
-            for index, clip in enumerate(plan.clips, start=1):
+            while pending:
+                clip = pending.popleft()
+                index = len(rendered_chunks) + 1
+                clip_count = index + len(pending)
                 diagnostic_context = {
                     "Phase": "Checking cached clip" if clip.cached else "Synthesizing speech",
-                    "Clip": f"{index} of {len(plan.clips)}",
+                    "Clip": f"{index} of {clip_count}",
                     "Clip ID": clip.request.request_id,
                     "Input size (UTF-8 bytes)": len(clip.request.text.encode("utf-8")),
                 }
@@ -371,11 +375,32 @@ class ApplicationService:
                             "A cached clip changed during rendering. Run a new estimate."
                         )
                 else:
-                    if reservation is not None:
-                        self.store.update_job(job_id, actual_cost_known=0)
-                        result = reservation.synthesize(speech, clip.request)
-                    else:
-                        result = speech.synthesize(clip.request)
+                    try:
+                        if reservation is not None:
+                            self.store.update_job(job_id, actual_cost_known=0)
+                            result = reservation.synthesize(speech, clip.request)
+                        else:
+                            result = speech.synthesize(clip.request)
+                    except ProviderError as exc:
+                        if exc.code != ProviderErrorCode.INPUT_TOO_LONG:
+                            raise
+                        replacements = split_speech_clip(clip, speech)
+                        if not replacements:
+                            raise
+                        clip.split_marker.parent.mkdir(parents=True, exist_ok=True)
+                        clip.split_marker.touch()
+                        estimates = estimate_missing_clips(replacements)
+                        if reservation is not None:
+                            reservation.reserve_additional(capabilities.provider_id, estimates)
+                            actual_cost_known = False
+                        estimated_cost += sum(estimates.values())
+                        pending.extendleft(reversed(replacements))
+                        self.store.update_job(
+                            job_id,
+                            message="Splitting a rejected speech clip into shorter requests",
+                            estimated_cost_usd=estimated_cost,
+                        )
+                        continue
                     if result.audio_path != clip_path or not valid_wav(clip_path):
                         raise ValueError("The speech provider did not produce a valid WAV clip")
                     cost = result.usage.cost_usd
@@ -384,16 +409,22 @@ class ApplicationService:
                     else:
                         actual_cost += cost
                 clip_paths.append(clip_path)
+                rendered_chunks.append(clip.chunk.model_copy(update={"ordinal": index - 1}))
+                rendered_characters += len(clip.request.text)
                 self.store.update_job(
                     job_id,
-                    progress=index / len(plan.clips) * 0.85,
-                    message=f"{'Reused' if clip.cached else 'Rendered'} chunk {index} of {len(plan.clips)}",
+                    progress=rendered_characters / total_characters * 0.85,
+                    message=f"{'Reused' if clip.cached else 'Rendered'} chunk {index} of {clip_count}",
                     actual_cost_usd=actual_cost,
                     actual_cost_known=int(actual_cost_known),
                 )
             self._check_job_paused(job_id)
             diagnostic_context = {"Phase": "Packaging chapter audio"}
             output_path = plan.export_dir / "audiobook.mp3"
+            _write_atomic(
+                plan.manifest_path,
+                json.dumps([chunk.model_dump(mode="json") for chunk in rendered_chunks], indent=2),
+            )
             assemble_mp3(
                 clip_paths,
                 output_path,
@@ -404,7 +435,7 @@ class ApplicationService:
             snapshot = RenderedSection(
                 publication_sha256=publication.source_sha256,
                 manuscript=manuscript,
-                chunks=tuple(clip.chunk for clip in plan.clips),
+                chunks=tuple(rendered_chunks),
             )
             _write_atomic(
                 plan.manifest_path.parent / "renders" / f"{job_id}.json",

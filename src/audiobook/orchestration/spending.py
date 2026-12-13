@@ -129,6 +129,25 @@ class SpeechReservation:
             lambda: provider.synthesize(request),
         )
 
+    def reserve_additional(self, provider_id: str, estimates: Mapping[str, float]) -> None:
+        if not estimates:
+            return
+        costs = {request_id: _micros(amount) for request_id, amount in estimates.items()}
+        additional = sum(costs.values())
+        with self.store.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _check_limit(_total(connection, self.batch_id) + additional, self.run_limit, "run")
+            _check_limit(_total(connection, None) + additional, self.workspace_limit, "workspace")
+            connection.executemany(
+                """INSERT INTO speech_spending
+                   (batch_id, request_id, provider_id, state, estimate_micros)
+                   VALUES (?, ?, ?, 'reserved', ?)""",
+                (
+                    (self.batch_id, request_id, provider_id, cost)
+                    for request_id, cost in costs.items()
+                ),
+            )
+
     def submit(
         self, provider_id: str, request_id: str, operation: Callable[[], PaidResult]
     ) -> PaidResult:
