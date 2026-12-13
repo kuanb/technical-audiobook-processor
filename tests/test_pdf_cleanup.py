@@ -43,3 +43,21 @@ def test_jstor_cover_is_skipped_only_with_a_following_page_and_specific_markers(
     second = ("The review starts here.",)
     assert clean_pdf_pages(((cover,), second)) == (("",), second)
     assert clean_pdf_pages(((cover,),))[0][0].startswith("Stable URL:")
+
+
+def test_numbered_running_heads_are_removed_when_they_recur_on_distinct_pages():
+    pages = (
+        ("The first page of prose.",),
+        (
+            "4\nA Book in Print\nA sentence carries onto this page.",
+            "5 Continued Chapter\nMore text.",
+        ),
+        ("6\nA BOOK IN PRINT\nThe next paragraph.", "Continued Chapter 7\nAdditional text."),
+        ("8\nA number heading appears only once.",),
+    )
+    assert clean_pdf_pages(pages) == (
+        (pages[0][0],),
+        ("A sentence carries onto this page.", "More text."),
+        ("The next paragraph.", "Additional text."),
+        ("8 A number heading appears only once.",),
+    )

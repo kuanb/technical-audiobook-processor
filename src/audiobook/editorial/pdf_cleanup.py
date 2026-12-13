@@ -119,24 +119,37 @@ def _visuals(lines: list[str]) -> list[str]:
     return cleaned
 
 
-def _numbered_margin(line: str) -> str | None:
-    match = MARGIN_NUMBER.fullmatch(line)
-    if match is None or match[1] == line or not 2 <= len(match[1].split()) <= 12:
-        return None
-    return match[1] if match[1].isupper() else None
+def _numbered_margin(lines: list[str]) -> tuple[str, int]:
+    first = lines[0]
+    match = MARGIN_NUMBER.fullmatch(first)
+    if first.isdecimal() and len(first) <= 4 and len(lines) > 2:
+        title, length = lines[1], 2
+    elif match and match[1] != first:
+        title, length = match[1], 1
+    else:
+        return "", 0
+    if 2 <= len(title.split()) <= 12 and not title.endswith((".", "?", "!", ":")):
+        return title.casefold(), length
+    return "", 0
 
 
 def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
     """Clean each extracted paragraph in place, using empty strings for omissions."""
-    margins = Counter()
-    for page in pages[1:]:
-        if page and (head := _numbered_margin(page[0].splitlines()[0].strip())):
-            margins[head] += 1
+    paged_lines = tuple(
+        tuple([line.strip() for line in raw.splitlines() if line.strip()] for raw in page)
+        for page in pages
+    )
+    margins = Counter(
+        head
+        for page in paged_lines[1:]
+        for head in {_numbered_margin(lines)[0] for lines in page if lines}
+        if head
+    )
 
     result = []
-    for page_index, page in enumerate(pages):
+    for page_index, page in enumerate(paged_lines):
         cleaned = []
-        flat = " ".join(" ".join(page).casefold().split())
+        flat = " ".join(" ".join(line for lines in page for line in lines).casefold().split())
         jstor_cover = (
             page_index == 0
             and len(pages) > 1
@@ -144,13 +157,13 @@ def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...]
             and "your use of the jstor archive indicates your acceptance" in flat
             and "are collaborating with jstor to digitize" in flat
         )
-        for raw in page:
-            lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        for lines in page:
             if jstor_cover:
                 lines = []
             elif lines:
-                if (head := _numbered_margin(lines[0])) and margins[head] >= 2:
-                    lines = lines[1:]
+                head, length = _numbered_margin(lines)
+                if margins[head] >= 2:
+                    lines = lines[length:]
                 lines = _oxford_body(lines, page_index == 0)
                 if (
                     page_index == 0
