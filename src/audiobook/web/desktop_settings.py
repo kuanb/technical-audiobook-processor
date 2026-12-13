@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 KeyName = Literal["google", "openai"]
+_BUNDLE_ACCOUNT = "providers-v1"
+_KEYS = TypeAdapter(dict[KeyName, str | None])
+_PRESENCE = TypeAdapter(dict[KeyName, bool])
 
 
 class DesktopPreferences(BaseModel):
@@ -19,6 +25,9 @@ class DesktopSettings:
     def __init__(self, workspace: Path, keychain: Path) -> None:
         self.path = workspace / "desktop-settings.json"
         self.keychain = keychain
+        self._keys: dict[KeyName, str | None] | None = None
+        self._legacy_keys: dict[KeyName, str] = {}
+        self._key_lock = Lock()
 
     def preferences(self) -> DesktopPreferences:
         if self.path.is_file():
@@ -35,14 +44,14 @@ class DesktopSettings:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def _credential(self, action: str, name: KeyName, value: str = "") -> str | None:
+    def _credential(self, action: str, account: str, value: str = "") -> str | None:
         try:
             result = subprocess.run(
-                [str(self.keychain), "--credential", action, name],
+                [str(self.keychain), "--credential", action, account],
                 input=value,
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=60,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -51,21 +60,77 @@ class DesktopSettings:
             ) from None
         if result.returncode == 4:
             return None
+        if result.returncode == 5:
+            raise ValueError("Keychain access was canceled. Try again to allow cloud access.")
         if result.returncode != 0:
             raise ValueError("The Mac Keychain could not complete the request.")
         return result.stdout
 
+    def _cached_keys(self) -> dict[KeyName, str | None]:
+        if self._keys is None:
+            try:
+                value = self._credential("read", _BUNDLE_ACCOUNT)
+                self._keys = _KEYS.validate_json(value) if value is not None else {}
+            except ValidationError:
+                raise ValueError("The saved Keychain entry could not be read.") from None
+        return self._keys
+
+    def configured_keys(self, *names: KeyName) -> dict[KeyName, bool]:
+        with self._key_lock:
+            if self._keys is not None:
+                presence = {name: bool(key) for name, key in self._keys.items()}
+            else:
+                try:
+                    metadata = self._credential("status", _BUNDLE_ACCOUNT)
+                    presence = _PRESENCE.validate_json(metadata) if metadata is not None else {}
+                except ValidationError:
+                    raise ValueError("The saved Keychain entry could not be read.") from None
+            return {
+                name: presence[name]
+                if name in presence
+                else (name in self._legacy_keys or self._credential("exists", name) is not None)
+                for name in names
+            }
+
     def has_key(self, name: KeyName) -> bool:
-        return self._credential("exists", name) is not None
+        return self.configured_keys(name)[name]
 
     def get_key(self, name: KeyName) -> str | None:
-        return self._credential("read", name)
+        with self._key_lock:
+            keys = self._cached_keys()
+            if name not in keys:
+                if name in self._legacy_keys:
+                    return self._legacy_keys[name]
+                key = self._credential("read", name)
+                if key is not None:
+                    migrated = {**keys, name: key}
+                    # The authorized legacy key is usable even if the migration write fails.
+                    self._legacy_keys[name] = key
+                    with suppress(ValueError):
+                        self._credential("write", _BUNDLE_ACCOUNT, json.dumps(migrated))
+                        self._keys = migrated
+                        self._legacy_keys.pop(name)
+                    return key
+            return keys.get(name)
 
-    def save_key(self, name: KeyName, value: str) -> None:
-        key = value.strip()
-        if not key or len(key) > 1_024 or any(c.isspace() or not c.isascii() for c in key):
-            raise ValueError("Enter a single API key with no spaces.")
-        self._credential("write", name, key)
-
-    def clear_key(self, name: KeyName) -> None:
-        self._credential("delete", name)
+    def update_keys(self, changes: dict[KeyName, str | None]) -> None:
+        normalized: dict[KeyName, str | None] = {}
+        for name, value in changes.items():
+            key = value.strip() if value is not None else None
+            if key is not None and (
+                not key or len(key) > 1_024 or any(not 33 <= ord(c) <= 126 for c in key)
+            ):
+                raise ValueError("Enter a single API key with no spaces.")
+            normalized[name] = key
+        if not normalized:
+            return
+        with self._key_lock:
+            keys = {**self._cached_keys(), **normalized}
+            for name, value in normalized.items():
+                if value is None:
+                    self._credential("delete", name)
+                    self._legacy_keys.pop(name, None)
+            self._credential("write", _BUNDLE_ACCOUNT, json.dumps(keys))
+            self._keys = keys
+            for name in normalized:
+                self._legacy_keys.pop(name, None)

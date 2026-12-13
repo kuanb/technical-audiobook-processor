@@ -16,6 +16,7 @@ class ProviderCapabilities(ContractModel):
     models: tuple[str, ...]
     max_input_characters: int | None = None
     max_input_bytes: int | None = None
+    max_sentence_bytes: int | None = None
     supports_images: bool = False
     supports_ssml: bool = False
     output_formats: tuple[str, ...] = ()
@@ -139,11 +140,17 @@ class ProviderError(RuntimeError):
         code: ProviderErrorCode,
         provider_id: str,
         retryable: bool = False,
+        http_status: int | None = None,
+        reason: str | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.provider_id = provider_id
         self.retryable = retryable
+        self.http_status = http_status
+        self.reason = reason
+        self.request_id = request_id
 
 
 @runtime_checkable

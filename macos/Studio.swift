@@ -3,9 +3,11 @@ import Security
 import WebKit
 
 private let keychainService = "com.kuanbutts.technical-audiobook-processor"
+private let providerAccounts = ["google", "openai"]
+private let sharedAccount = "providers-v1"
 
 private func credentialAction(_ action: String, _ account: String) -> Int32 {
-    guard ["google", "openai"].contains(account) else { return 2 }
+    guard providerAccounts.contains(account) || account == sharedAccount else { return 2 }
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: keychainService,
@@ -14,7 +16,21 @@ private func credentialAction(_ action: String, _ account: String) -> Int32 {
     var status: OSStatus
     switch action {
     case "exists":
-        status = SecItemCopyMatching(query as CFDictionary, nil)
+        var search = query
+        search[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        status = SecItemCopyMatching(search as CFDictionary, nil)
+    case "status":
+        guard account == sharedAccount else { return 2 }
+        var search = query
+        search[kSecReturnAttributes as String] = true
+        search[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        var result: CFTypeRef?
+        status = SecItemCopyMatching(search as CFDictionary, &result)
+        if status == errSecSuccess {
+            guard let attributes = result as? [String: Any],
+                  let metadata = attributes[kSecAttrGeneric as String] as? Data else { return 1 }
+            FileHandle.standardOutput.write(metadata)
+        }
     case "read":
         var read = query
         read[kSecReturnData as String] = true
@@ -25,19 +41,32 @@ private func credentialAction(_ action: String, _ account: String) -> Int32 {
         }
     case "write":
         let data = FileHandle.standardInput.readDataToEndOfFile()
-        guard !data.isEmpty && data.count <= 1024 else { return 2 }
-        status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard !data.isEmpty, data.count <= 4096, account == sharedAccount,
+              let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              values.keys.allSatisfy({ providerAccounts.contains($0) }),
+              values.values.allSatisfy({ value in
+                  if value is NSNull { return true }
+                  guard let key = value as? String else { return false }
+                  return !key.isEmpty && key.utf8.count <= 1024 &&
+                      key.utf8.allSatisfy { (33...126).contains($0) }
+              }),
+              let metadata = try? JSONSerialization.data(withJSONObject: values.mapValues({ !($0 is NSNull) }))
+        else { return 2 }
+        let fields: [String: Any] = [kSecValueData as String: data, kSecAttrGeneric as String: metadata]
+        status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
         if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
+            var item = query.merging(fields) { _, new in new }
+            item[kSecAttrLabel as String] = "Audiobook Studio cloud keys"
             status = SecItemAdd(item as CFDictionary, nil)
         }
     case "delete":
+        guard providerAccounts.contains(account) else { return 2 }
         status = SecItemDelete(query as CFDictionary)
     default:
         return 2
     }
     if status == errSecSuccess { return 0 }
+    if status == errSecUserCanceled { return 5 }
     return status == errSecItemNotFound ? 4 : 1
 }
 

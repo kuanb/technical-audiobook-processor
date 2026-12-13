@@ -223,9 +223,7 @@ class ApplicationService:
             self.store.add_activity(publication_id, "success", f"Prepared {manuscript.title}")
             return manuscript, job_id
         except Exception as exc:
-            self.store.update_job(
-                job_id, status="failed", error=str(exc), message="Editorial failed"
-            )
+            self.store.fail_job(job_id, exc, "Manuscript preparation failed")
             self.store.add_activity(publication_id, "error", f"Editorial failed: {exc}")
             raise
 
@@ -342,6 +340,7 @@ class ApplicationService:
             provider_id=capabilities.provider_id,
             voice_name=self.config.voice,
         )
+        diagnostic_context: dict[str, str | int] = {"Phase": "Planning speech"}
         try:
             _write_atomic(
                 plan.manifest_path,
@@ -358,6 +357,12 @@ class ApplicationService:
             actual_cost = 0.0
             actual_cost_known = True
             for index, clip in enumerate(plan.clips, start=1):
+                diagnostic_context = {
+                    "Phase": "Checking cached clip" if clip.cached else "Synthesizing speech",
+                    "Clip": f"{index} of {len(plan.clips)}",
+                    "Clip ID": clip.request.request_id,
+                    "Input size (UTF-8 bytes)": len(clip.request.text.encode("utf-8")),
+                }
                 self._check_job_paused(job_id)
                 clip_path = clip.request.output_path
                 if clip.cached:
@@ -387,6 +392,7 @@ class ApplicationService:
                     actual_cost_known=int(actual_cost_known),
                 )
             self._check_job_paused(job_id)
+            diagnostic_context = {"Phase": "Packaging chapter audio"}
             output_path = plan.export_dir / "audiobook.mp3"
             assemble_mp3(
                 clip_paths,
@@ -420,9 +426,7 @@ class ApplicationService:
         except JobPaused:
             raise
         except Exception as exc:
-            self.store.update_job(
-                job_id, status="failed", error=str(exc), message="Speech failed", paused=0
-            )
+            self.store.fail_job(job_id, exc, "Speech failed", **diagnostic_context)
             self.store.add_activity(publication.id, "error", f"Speech failed: {exc}")
             raise
 
@@ -466,12 +470,12 @@ class ApplicationService:
         except JobPaused:
             return
         except Exception as exc:
-            self.store.update_job(
+            self.store.fail_job(
                 job_id,
+                exc,
+                "Speech failed",
                 if_status=("queued", "running"),
-                status="failed",
-                error=str(exc),
-                message="Speech failed",
+                Phase="Planning speech",
             )
 
     def recover_interrupted_speech(self, provider_id: str | None = None) -> None:

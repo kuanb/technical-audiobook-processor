@@ -86,11 +86,13 @@ def _render_book(
     service: ApplicationService, publication_id: str, job_id: str, *, live: bool
 ) -> BookExport | None:
     store = service.store
+    phase = "Loading publication"
     try:
         publication = service.load_publication(publication_id)
         sections = narrated_sections(publication)
         renders = []
         for number, section in enumerate(sections, start=1):
+            phase = f"Rendering chapter {number} of {len(sections)}"
             store.update_job(
                 job_id,
                 status="running",
@@ -100,6 +102,7 @@ def _render_book(
             _, render_id = service.synthesize(publication_id, section.id, live=live)
             renders.append(render_id)
         store.update_job(job_id, progress=0.95, message="Packaging the chaptered M4B")
+        phase = "Packaging the chaptered M4B"
         result = export_book(
             store=store,
             publication=publication,
@@ -116,9 +119,7 @@ def _render_book(
         )
         return result
     except Exception as exc:
-        store.update_job(
-            job_id, status="failed", error=str(exc), message="Audiobook render stopped"
-        )
+        store.fail_job(job_id, exc, "Audiobook render stopped", Phase=phase)
         return None
 
 

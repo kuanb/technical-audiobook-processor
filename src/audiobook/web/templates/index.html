@@ -20,7 +20,7 @@
       {% if error %}
         <div class="error-banner" role="alert">
           <strong>{{ 'Could not import ' ~ import_file_name if import_file_name else 'Processing failed' }}</strong>
-          <span>{{ error }}</span>
+          <span>{{ error }}{% if diagnostic_id %} <a href="/desktop/diagnostics/{{ diagnostic_id | urlencode }}">Error details</a>{% endif %}</span>
         </div>
       {% endif %}
 

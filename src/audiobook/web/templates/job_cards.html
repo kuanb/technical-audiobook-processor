@@ -28,5 +28,6 @@
       {% endif %}
     </div>
     {% if job.error %}<p class="job-error">{{ job.error }}</p>{% endif %}
+    {% if desktop_enabled and job.status == 'failed' %}<a class="job-details" href="/desktop/diagnostics/{{ job.id }}">Error details</a>{% endif %}
   </article>
 {% endmacro %}

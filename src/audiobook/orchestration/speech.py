@@ -83,6 +83,7 @@ def build_speech_plan(
         voice=config.voice,
         max_characters=capabilities.max_input_characters or 5_000,
         max_bytes=capabilities.max_input_bytes,
+        max_sentence_bytes=capabilities.max_sentence_bytes,
         cache_variant=variant,
     )
     if not chunks:
