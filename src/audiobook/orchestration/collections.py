@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from audiobook.domain.chapters import is_presenter_bookend
 from audiobook.domain.models import Publication, Section
 from audiobook.domain.titles import clean_source_title
 from audiobook.ingestion import ingest
@@ -54,6 +55,7 @@ def collection_chapters(service: ApplicationService, publication: Publication) -
             "included": item.id in active,
         }
         for item in retained
+        if not is_presenter_bookend(item)
     ]
 
 
@@ -77,11 +79,10 @@ def set_source_included(
         chapters = collection_chapters(service, publication)
         if not any(item["id"] == section_id for item in chapters):
             raise ValueError("This source does not belong to the collection.")
-        if (
-            not include
-            and section_id in {item.id for item in narrated_sections(publication)}
-            and len(narrated_sections(publication)) == 1
-        ):
+        reading_ids = {
+            item.id for item in narrated_sections(publication) if not is_presenter_bookend(item)
+        }
+        if not include and section_id in reading_ids and len(reading_ids) == 1:
             raise ValueError(
                 "Keep at least one reading in the collection. Add another source first."
             )

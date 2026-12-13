@@ -88,6 +88,46 @@ class DraftProvider(Protocol):
     def draft(self, request: DraftRequest) -> DraftResult: ...
 
 
+class LearningReading(ContractModel):
+    id: str
+    title: str
+    author: str
+    excerpt: str
+
+
+class LearningModuleRequest(ContractModel):
+    request_id: str
+    title: str
+    brief: str
+    choose_order: bool
+    readings: tuple[LearningReading, ...]
+
+
+class LearningPresenterScript(ContractModel):
+    reading_id: str
+    context: str
+    reflection: str
+    transition: str
+
+
+class LearningModuleScript(ContractModel):
+    reading_order: tuple[str, ...]
+    introduction: str
+    presenter: tuple[LearningPresenterScript, ...]
+    closing: str
+
+
+class LearningModuleResult(ContractModel):
+    script: LearningModuleScript
+    usage: ProviderUsage
+
+
+class LearningModuleProvider(Protocol):
+    def estimate_learning_module(self, request: LearningModuleRequest) -> CostEstimate: ...
+
+    def draft_learning_module(self, request: LearningModuleRequest) -> LearningModuleResult: ...
+
+
 class SpeechRequest(ContractModel):
     request_id: str
     text: str

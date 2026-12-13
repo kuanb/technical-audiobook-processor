@@ -105,6 +105,13 @@
                 <h2 id="review-title">Review manuscript</h2>
                 <p class="hint">{{ prepared_count }} of {{ chapter_count }} chapters prepared. Review the narration and save your edits before generating audio.</p>
               </header>
+              {% if learning_module %}
+                {% if learning_sequence_changed %}
+                  <p class="form-status" role="status">The reading sequence has changed. Review the presenter passages before recording. Studio skips transitions when their original next reading has moved.</p>
+                {% else %}
+                  <p class="hint">Review the presenter passages and the cleaned original readings before recording.</p>
+                {% endif %}
+              {% endif %}
               <div class="workflow-actions">
                 {% if not book_ready and chapter_count %}
                   <form action="/desktop/books/{{ publication.id }}/prepare" method="post" data-busy="Preparing chapters…">
@@ -194,7 +201,7 @@
                     {% set replacement = replacements.get(entry.replacement_id) %}
                     <article class="manuscript-entry {% if entry.entry_type == 'editorial_replacement' %}replacement{% endif %}">
                       <div class="entry-meta">
-                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% elif entry.edited %}<span>Edited narration</span>{% elif summary_edition %}<span>Summary draft</span>{% else %}<span>Original prose</span>{% endif %}
+                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% elif entry.entry_type == 'presenter_prose' %}<span class="badge">{{ entry.source_label }}</span>{% if entry.edited %}<span>Edited locally</span>{% endif %}{% elif entry.edited %}<span>Edited narration</span>{% elif summary_edition %}<span>Summary draft</span>{% else %}<span>Original prose</span>{% endif %}
                         <code>{{ entry.source_block_id }}</code>
                       </div>
                       {% if replacement and replacement.uncertainty %}<small class="source-location">{{ replacement.uncertainty }}</small>{% endif %}

@@ -11,6 +11,7 @@ from uuid import uuid4
 from audiobook.orchestration.store import StateStore
 from audiobook.providers.contracts import (
     DraftResult,
+    LearningModuleResult,
     ProviderError,
     ProviderErrorCode,
     SpeechProvider,
@@ -19,7 +20,7 @@ from audiobook.providers.contracts import (
 )
 
 MICROS_PER_USD = 1_000_000
-PaidResult = TypeVar("PaidResult", SpeechResult, DraftResult)
+PaidResult = TypeVar("PaidResult", SpeechResult, DraftResult, LearningModuleResult)
 
 
 def _micros(amount: float, *, rounding: str = ROUND_CEILING) -> int:

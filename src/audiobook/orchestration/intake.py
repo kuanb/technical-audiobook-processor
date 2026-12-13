@@ -17,6 +17,7 @@ from audiobook.domain.titles import pdf_reading_title
 from audiobook.editorial.pdf_cleanup import clean_pdf_pages
 from audiobook.ingestion import ingest
 from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
+from audiobook.orchestration.learning import draft_learning_module
 from audiobook.orchestration.library import narrated_sections
 from audiobook.orchestration.service import ApplicationService, _file_lock, _write_atomic
 from audiobook.orchestration.spending import SpeechBudget
@@ -26,11 +27,11 @@ from audiobook.packaging.anthology import (
     ReadingPart,
     build_anthology_epub,
 )
-from audiobook.providers.contracts import DraftProvider, DraftRequest
+from audiobook.providers.contracts import DraftProvider, DraftRequest, LearningModuleProvider
 
 STRUCTURED_FORMATS = {".epub", ".xml", ".jats"}
 READING_FORMATS = STRUCTURED_FORMATS | {".pdf", ".txt", ".md"}
-Edition = Literal["original", "summary", "both"]
+Edition = Literal["original", "summary", "both", "learning"]
 SUMMARY_SUFFIX = " — OpenAI summary"
 
 
@@ -205,6 +206,8 @@ def create_project(
     author: str = "",
     edition: Edition = "original",
     draft_provider: DraftProvider | None = None,
+    learning_provider: LearningModuleProvider | None = None,
+    choose_learning_order: bool = True,
     budget: SpeechBudget | None = None,
     max_draft_cost: float = 0,
 ) -> Publication:
@@ -219,7 +222,16 @@ def create_project(
         raise ValueError("Choose one structured source and an optional companion PDF.")
     if not structured and kind != "collection" and len(sources) != 1:
         raise ValueError("Choose one source file or select Collection.")
-    if edition != "original" and (draft_provider is None or budget is None):
+    if edition == "learning":
+        if kind != "collection" or len(sources) < 2:
+            raise ValueError(
+                "Choose Collection of readings and add at least two source files for a learning module."
+            )
+        if learning_provider is None or budget is None:
+            raise ValueError(
+                "Configure OpenAI and approve a draft limit to create a learning module."
+            )
+    if edition in {"summary", "both"} and (draft_provider is None or budget is None):
         raise ValueError("Configure OpenAI and approve a draft limit to create a summary.")
     title = title.strip()
     if not structured and not title and (kind != "paper" or sources[0].suffix.lower() != ".pdf"):
@@ -236,7 +248,10 @@ def create_project(
     directory.mkdir(parents=True)
     originals = _retain_inputs(directory, sources)
     readings = _readings(
-        directory, originals[:1] if structured else originals, author, service.config.pdf_ocr_helper
+        directory,
+        originals[:1] if structured else originals,
+        "" if edition == "learning" else author,
+        service.config.pdf_ocr_helper,
     )
     title = title or readings[0].title
     manifest = AnthologyManifest(
@@ -248,7 +263,14 @@ def create_project(
         readings=readings,
     )
     summary_manifest = None
-    if edition != "original" and draft_provider is not None and budget is not None:
+    learning_order = None
+    if edition == "learning" and learning_provider is not None and budget is not None:
+        manifest = draft_learning_module(
+            manifest, brief, choose_learning_order, learning_provider, budget, max_draft_cost
+        )
+        source_ids = {reading.id for reading in readings}
+        learning_order = [reading.id for reading in manifest.readings if reading.id in source_ids]
+    if edition in {"summary", "both"} and draft_provider is not None and budget is not None:
         draft_readings = _summaries(readings, brief, draft_provider, budget, max_draft_cost)
         summary_manifest = manifest.model_copy(
             update={"title": title + SUMMARY_SUFFIX, "readings": draft_readings}
@@ -287,6 +309,7 @@ def create_project(
                 "publication_id": first.id,
                 "original_id": original.id if original else None,
                 "summary_id": summary.id if summary else None,
+                **({"learning_order": learning_order} if learning_order is not None else {}),
                 "sources": [path.relative_to(directory).as_posix() for path in originals],
                 "title": title,
                 "brief": brief,

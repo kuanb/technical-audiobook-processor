@@ -8,7 +8,18 @@ from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
+
+from audiobook.domain.models import PresenterRole
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
@@ -23,6 +34,17 @@ class ReadingPart(ManifestModel):
     heading: Text | None = None
     source_url: HttpUrl | None = None
     paragraphs: tuple[Text, ...] = Field(min_length=1)
+    presenter_role: PresenterRole | None = None
+    presenter_next_id: Slug | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # Preserve the manifest format and EPUB identity of ordinary readings.
+        data = handler(self)
+        for field in ("presenter_role", "presenter_next_id"):
+            if data.get(field) is None:
+                data.pop(field, None)
+        return data
 
 
 class Reading(ManifestModel):
@@ -93,14 +115,25 @@ def _link(url: str, label: str) -> str:
     return f'<a href="{escape(url)}">{escape(label)}</a>'
 
 
+def _part_paragraphs(part: ReadingPart) -> str:
+    if part.presenter_role is None:
+        return _paragraphs(part.paragraphs)
+    role = f' data-audiobook-presenter="{part.presenter_role}"'
+    next_id = f' data-audiobook-next="{part.presenter_next_id}"' if part.presenter_next_id else ""
+    return "\n".join(f"<p{role}{next_id}>{escape(line)}</p>" for line in part.paragraphs)
+
+
 def _reading_content(reading: Reading, language: str) -> str:
     sections = []
     for index, part in enumerate(reading.parts, start=1):
         heading = f"<h2>{escape(part.heading)}</h2>" if part.heading else ""
-        sections.append(
-            f'<section id="part-{index}">{heading}{_paragraphs(part.paragraphs)}</section>'
-        )
-    label = "Original summary" if reading.mode == "summary" else "Authorized full text"
+        sections.append(f'<section id="part-{index}">{heading}{_part_paragraphs(part)}</section>')
+    if reading.mode == "summary":
+        label = "Original summary"
+    elif all(part.presenter_role for part in reading.parts):
+        label = "Presenter draft"
+    else:
+        label = "Authorized full text"
     body = f"""<main><h1>{escape(reading.title)}</h1>
     <div>{label} · {escape(reading.author)}</div>
     {"".join(sections)}
