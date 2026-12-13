@@ -42,15 +42,17 @@ def create_app(
 ) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
+    desktop_enabled = bool(desktop_token and keychain)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         service.recover_interrupted_speech()
+        if desktop_enabled:
+            service.recover_interrupted_speech("google")
         yield
 
     app = FastAPI(title="Technical Audiobook Processor", docs_url="/api/docs", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=package_dir / "static"), name="static")
-    desktop_enabled = bool(desktop_token and keychain)
     if desktop_token and keychain:
         app.include_router(
             desktop_routes(service, DesktopSettings(service.config.workspace, keychain), templates)
@@ -114,6 +116,7 @@ def create_app(
         manuscript = None
         audio_ready = False
         guide_ready = False
+        local_render = None
         alternate_renders = []
         publications = state["publications"]
         selected_id = publication_id or (publications[0]["id"] if publications else None)
@@ -135,7 +138,11 @@ def create_app(
                     guide_ready = (export_dir / "reference-guide.html").is_file()
                     for job in service.store.list_completed_speech_jobs(publication.id, section.id):
                         path = _verified_render_path(export_dir, job["output_path"])
-                        if path is not None and path.parent != export_dir.resolve():
+                        if path is None:
+                            continue
+                        if path.parent == export_dir.resolve():
+                            local_render = job
+                        else:
                             alternate_renders.append(job)
             except KeyError:
                 publication = None
@@ -152,6 +159,7 @@ def create_app(
                 ),
                 "audio_ready": audio_ready,
                 "guide_ready": guide_ready,
+                "local_render": local_render,
                 "alternate_renders": alternate_renders,
                 "error": error,
                 "desktop_enabled": desktop_enabled,

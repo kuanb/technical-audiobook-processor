@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -9,6 +10,7 @@ from audiobook.domain.models import Publication, Section
 from audiobook.orchestration.book import BookExport, export_book
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD
+from audiobook.orchestration.store import StateStore
 from audiobook.providers.google_tts import DEFAULT_VOICE
 
 
@@ -92,7 +94,19 @@ def render_book(
         return None
 
 
-def book_exports(directory: Path) -> list[dict]:
+def _book_voices(manifest: dict, store: StateStore) -> list[dict]:
+    if "voices" in manifest:
+        return manifest["voices"]
+    voices = set()
+    for chapter in manifest["chapters"]:
+        with suppress(KeyError):
+            job = store.get_job(chapter["render_job_id"])
+            if job["provider_id"] and job["voice_name"]:
+                voices.add((job["provider_id"], job["voice_name"]))
+    return [{"provider": provider, "voice": voice} for provider, voice in sorted(voices)]
+
+
+def book_exports(directory: Path, store: StateStore) -> list[dict]:
     exports = []
     for file in (directory / "exports" / "books").glob("*/chapters.json"):
         if not (file.parent / "audiobook.m4b").is_file():
@@ -107,6 +121,7 @@ def book_exports(directory: Path) -> list[dict]:
                     "chapter_count": len(manifest["chapters"]),
                     "seconds": last["end_ms"] // 1_000,
                     "modified": file.stat().st_mtime,
+                    "voices": _book_voices(manifest, store),
                 }
             )
         except (OSError, ValueError, KeyError, IndexError, TypeError):

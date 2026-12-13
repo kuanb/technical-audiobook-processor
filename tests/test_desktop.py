@@ -13,6 +13,7 @@ from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.providers.contracts import DraftRequest, SpeechRequest
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
+from audiobook.providers.mock import MockSpeechProvider
 from audiobook.providers.openai_draft import OpenAIDraftProvider
 from audiobook.providers.registry import ProviderConfig
 from audiobook.web import create_app
@@ -94,7 +95,7 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
     base = f"/desktop/books/{publication_id}"
     assert "2 of 2 chapters prepared" in client.get(base).text
     denied = client.post(f"{base}/render", data={"voice": "cloud", "run_limit": "1"})
-    assert "workspace budget" in denied.text
+    assert "Check the approval box" in denied.text
     response = client.post(f"{base}/render", data={"voice": "local"})
     assert response.status_code == 200
     job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
@@ -108,6 +109,80 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
     audio = client.get(f"{base}/{export}/audiobook.m4b", headers={"Range": "bytes=0-255"})
     assert audio.status_code == 206 and len(audio.content) == 256
     assert service.speech_budget.summary()["total_micros"] == 0
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Requires media tools"
+)
+def test_desktop_defaults_to_chirp_with_a_key_and_requires_paid_approval(desktop, monkeypatch):
+    client, service, _ = desktop
+    _sign_in(client)
+    client.post(
+        "/desktop/new",
+        data={"title": "Voice test"},
+        files=[
+            ("sources", ("One.txt", b"Read this whole paragraph.", "text/plain")),
+            ("sources", ("Two.txt", b"Read this second paragraph.", "text/plain")),
+        ],
+    )
+    publication_id = service.list_publications()[0]["id"]
+    section = f"/desktop/sections/{publication_id}/reading-01/render"
+    book = f"/desktop/books/{publication_id}"
+    assert section in client.get(f"/?publication_id={publication_id}").text
+    assert '<option value="local" selected>' in client.get(section).text
+    assert 'name="workspace_budget_usd"' in client.get("/desktop/settings").text
+    assert 'value="10.0" required' in client.get("/desktop/settings").text
+    client.post("/desktop/settings", data={"google_key": "mock-chirp-key"})
+    for view in (section, book):
+        html = client.get(view).text
+        assert '<option value="cloud" selected>' in html and DEFAULT_VOICE in html
+        assert 'name="run_limit" min="0" step="0.000001" value="10.0"' in html
+        assert "mock-chirp-key" not in html
+
+    requests = []
+    tone = service.config.workspace / "test-tone.wav"
+    MockSpeechProvider().synthesize(
+        SpeechRequest(request_id="test-tone", text="Render sample", voice="test", output_path=tone)
+    )
+    audio_payload = base64.b64encode(tone.read_bytes()).decode()
+
+    def fake_chirp(provider, url, payload, headers):
+        assert provider == "google" and url.endswith("/v1/text:synthesize")
+        assert payload["voice"]["name"] == DEFAULT_VOICE
+        assert headers == {"x-goog-api-key": "mock-chirp-key"}
+        requests.append(payload["input"]["text"])
+        return {"audioContent": audio_payload}
+
+    monkeypatch.setattr("audiobook.providers.google_tts.post_json", fake_chirp)
+    for post in (section, f"{book}/render"):
+        denied = client.post(post, data={"voice": "cloud", "run_limit": "0.05"})
+        assert "Check the approval box" in denied.text
+        assert '<option value="cloud" selected>' in denied.text
+    assert not requests
+    assert not any(job["stage"] in {"speech", "book"} for job in service.store.list_jobs())
+
+    approval = {"voice": "cloud", "run_limit": "0.05", "approve": "true"}
+    response = client.post(section, data=approval)
+    assert response.status_code == 200 and "Chirp 3 HD" in response.text
+    assert requests == ["Read this whole paragraph."]
+    section_render = next(job for job in service.store.list_jobs() if job["stage"] == "speech")
+    assert section_render["provider_id"] == "google" and section_render["status"] == "completed"
+    audio = client.get(
+        f"/publications/{publication_id}/sections/reading-01/audio?render={section_render['id']}"
+    )
+    assert audio.status_code == 200 and audio.headers["content-type"] == "audio/mpeg"
+
+    response = client.post(f"{book}/render", data=approval)
+    assert response.status_code == 200
+    assert "Google Cloud · Chirp 3 HD · " + DEFAULT_VOICE in response.text
+    assert requests == ["Read this whole paragraph.", "Read this second paragraph."]
+    book_job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
+    assert book_job["status"] == "completed", book_job["error"]
+    assert book_job["provider_id"] == "google"
+    assert service.speech_budget.summary()["total_micros"] > 0
+    client.post("/desktop/settings", data={"workspace_budget_usd": "0"})
+    denied = client.post(section, data=approval)
+    assert "remaining workspace budget" in denied.text and len(requests) == 2
 
 
 def test_google_key_adapter_uses_authenticated_rest_and_saves_audio(tmp_path, monkeypatch):
