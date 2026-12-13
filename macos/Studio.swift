@@ -1,4 +1,5 @@
 import AppKit
+import LocalAuthentication
 import Security
 import WebKit
 
@@ -13,29 +14,34 @@ private func credentialAction(_ action: String, _ account: String) -> Int32 {
         kSecAttrService as String: keychainService,
         kSecAttrAccount as String: account
     ]
+    let silent = ["exists", "status", "peek"].contains(action)
+    var search = query
+    if silent {
+        // This helper handles one command and exits. Disable interaction for login
+        // keychain lookups as well as authentication using a local context.
+        guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return 6 }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        search[kSecUseAuthenticationContext as String] = context
+    }
     var status: OSStatus
     switch action {
     case "exists":
-        var search = query
-        search[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         status = SecItemCopyMatching(search as CFDictionary, nil)
     case "status":
         guard account == sharedAccount else { return 2 }
-        var search = query
         search[kSecReturnAttributes as String] = true
-        search[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         var result: CFTypeRef?
         status = SecItemCopyMatching(search as CFDictionary, &result)
         if status == errSecSuccess {
             guard let attributes = result as? [String: Any],
-                  let metadata = attributes[kSecAttrGeneric as String] as? Data else { return 1 }
+                  let metadata = attributes[kSecAttrGeneric as String] as? Data else { return 4 }
             FileHandle.standardOutput.write(metadata)
         }
-    case "read":
-        var read = query
-        read[kSecReturnData as String] = true
+    case "read", "peek":
+        search[kSecReturnData as String] = true
         var result: CFTypeRef?
-        status = SecItemCopyMatching(read as CFDictionary, &result)
+        status = SecItemCopyMatching(search as CFDictionary, &result)
         if status == errSecSuccess, let data = result as? Data {
             FileHandle.standardOutput.write(data)
         }
@@ -67,6 +73,9 @@ private func credentialAction(_ action: String, _ account: String) -> Int32 {
     }
     if status == errSecSuccess { return 0 }
     if status == errSecUserCanceled { return 5 }
+    if silent && [errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed].contains(status) {
+        return 6
+    }
     return status == errSecItemNotFound ? 4 : 1
 }
 

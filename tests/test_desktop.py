@@ -23,22 +23,31 @@ from audiobook.providers.mock import MockSpeechProvider
 from audiobook.providers.openai_draft import OpenAIDraftProvider
 from audiobook.providers.registry import ProviderConfig
 from audiobook.web import create_app
-from audiobook.web.desktop_settings import DesktopSettings
+from audiobook.web.desktop_settings import DesktopSettings, KeychainInteractionRequired
 
 
 class FakeKeychain:
-    def __init__(self, values=None):
+    def __init__(self, values=None, *, protected=(), can_read_metadata=True):
         self.values = values or {}
         self.calls = []
+        self.prompts = []
+        self.protected = set(protected)
+        self.can_read_metadata = can_read_metadata
         self.deny_next_read = False
 
     def credential(self, action, name, value=""):
         self.calls.append((action, name))
+        if action == "peek" and name in self.protected:
+            raise KeychainInteractionRequired("Keychain needs authorization to read this key.")
+        if action == "read" and name in self.protected:
+            self.prompts.append(name)
         if action == "write":
             self.values[name] = value
         elif action == "delete":
             self.values.pop(name, None)
         elif action == "status":
+            if not self.can_read_metadata:
+                return None
             saved = self.values.get(name)
             if saved is not None:
                 return json.dumps(
@@ -100,16 +109,23 @@ def test_cloud_providers_reuse_one_keychain_read_per_session(tmp_path, monkeypat
     assert keychain.calls == [("read", "providers-v1"), ("write", "providers-v1")]
 
     keychain.calls.clear()
+    keychain.protected.add("providers-v1")
     reopened = DesktopSettings(tmp_path, tmp_path / "helper")
     assert reopened.configured_keys("google", "openai") == {"google": True, "openai": True}
     assert reopened.get_key("openai") == "draft-key"
     assert reopened.get_key("google") == "tts-key"
     assert reopened.get_key("openai") == "draft-key"
-    assert keychain.calls == [("status", "providers-v1"), ("read", "providers-v1")]
+    assert keychain.calls == [
+        ("status", "providers-v1"),
+        ("peek", "providers-v1"),
+        ("status", "providers-v1"),
+        ("read", "providers-v1"),
+    ]
+    assert keychain.prompts == ["providers-v1"]
     assert not list(tmp_path.iterdir())
 
 
-def test_legacy_keys_migrate_only_on_use_and_removal_clears_both_locations(tmp_path, monkeypatch):
+def test_legacy_keys_are_read_only_until_settings_are_saved(tmp_path, monkeypatch):
     keychain = FakeKeychain({"google": "old-tts", "openai": "old-draft"})
     monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
     settings = DesktopSettings(tmp_path, tmp_path / "helper")
@@ -121,16 +137,46 @@ def test_legacy_keys_migrate_only_on_use_and_removal_clears_both_locations(tmp_p
     assert settings.get_key("openai") == "old-draft"
     assert ("read", "google") not in keychain.calls
     assert settings.get_key("google") == "old-tts"
-    assert json.loads(keychain.values["providers-v1"]) == {
-        "openai": "old-draft",
-        "google": "old-tts",
-    }
+    assert "providers-v1" not in keychain.values
+    assert not any(action == "write" for action, _ in keychain.calls)
     settings.update_keys({"google": None, "openai": "new-draft"})
     assert "google" not in keychain.values
     reopened = DesktopSettings(tmp_path, tmp_path / "helper")
     assert reopened.configured_keys("google", "openai") == {"google": False, "openai": True}
     assert reopened.get_key("google") is None
     assert reopened.get_key("openai") == "new-draft"
+
+
+def test_separate_provider_uses_one_prompt_when_the_other_key_is_in_the_bundle(
+    tmp_path, monkeypatch
+):
+    shared = json.dumps({"google": "tts-key"})
+    keychain = FakeKeychain(
+        {"providers-v1": shared, "openai": "draft-key"}, protected=("providers-v1", "openai")
+    )
+    monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
+    settings = DesktopSettings(tmp_path, tmp_path / "helper")
+    assert settings.get_key("openai") == "draft-key"
+    assert keychain.prompts == ["openai"]
+    assert settings.get_key("openai") == "draft-key"
+    assert keychain.prompts == ["openai"]
+    assert keychain.values["providers-v1"] == shared
+    assert not any(action == "write" for action, _ in keychain.calls)
+
+
+def test_unavailable_bundle_metadata_does_not_cause_a_second_prompt(tmp_path, monkeypatch):
+    keychain = FakeKeychain(
+        {"providers-v1": json.dumps({"google": "tts-key"}), "openai": "draft-key"},
+        protected=("providers-v1", "openai"),
+        can_read_metadata=False,
+    )
+    monkeypatch.setattr(DesktopSettings, "_credential", lambda _, *args: keychain.credential(*args))
+    settings = DesktopSettings(tmp_path, tmp_path / "helper")
+    with pytest.raises(ValueError, match="Try again"):
+        settings.get_key("openai")
+    assert keychain.prompts == ["providers-v1"]
+    assert settings.get_key("openai") == "draft-key"
+    assert keychain.prompts == ["providers-v1", "openai"]
 
 
 @pytest.mark.skipif(

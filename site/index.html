@@ -20,8 +20,8 @@
         <div>
           <h1>Technical Audiobook Processor</h1>
           <p>Turn research papers, collections, and DRM-free books into audiobooks you can review, organize, and listen to on your Mac.</p>
-          <a class="button download" href="https://github.com/kuanb/technical-audiobook-processor/releases/download/v0.2.13/Audiobook-Studio-macOS-arm64.zip">Download for Apple silicon</a>
-          <p class="build">macOS 13 or later · v0.2.13 preview</p>
+          <a class="button download" href="https://github.com/kuanb/technical-audiobook-processor/releases/download/v0.2.14/Audiobook-Studio-macOS-arm64.zip">Download for Apple silicon</a>
+          <p class="build">macOS 13 or later · v0.2.14 preview</p>
         </div>
         <div class="library" aria-label="Supported reading projects">
           <p>Start a book</p>
@@ -79,7 +79,7 @@
         <ol>
           <li>Download and unzip Audiobook Studio, then move the app into Applications.</li>
           <li>Open the app. Use <strong>File → Open Library Folder</strong> to use an existing studio library.</li>
-          <li>Use the Mac voice right away, or open <strong>Settings</strong> to add your API keys and set a cloud budget.</li>
+          <li>Use the Mac voice right away. Open <strong>Settings</strong> to check the app version, add cloud keys, or set a workspace budget.</li>
         </ol>
         <p class="notice">This preview is ad-hoc signed. macOS may ask you to approve its first launch. <a href="https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac">Apple’s instructions</a></p>
       </div>
@@ -87,47 +87,56 @@
         <h3>Cloud options</h3>
         <p><strong>Google Cloud</strong> adds Chirp 3 HD narration. Enable Text-to-Speech and billing in your project, then add a key restricted to the Text-to-Speech API. Saved Google keys select Chirp 3 HD by default. <a href="https://cloud.google.com/text-to-speech/docs/get-started">Google Cloud setup</a></p>
         <p><strong>OpenAI</strong> drafts summaries or presenter passages from your readings and listening brief. <a href="https://platform.openai.com/api-keys">Manage OpenAI API keys</a></p>
-        <p>Keys stay in Mac Keychain. Cloud requests require a separate run limit and send the selected text to the chosen provider.</p>
+        <p>Studio stores keys in Mac Keychain and reuses approved access for the current session. Set a run limit for each cloud draft or narration job.</p>
       </div>
     </section>
     <section id="how-to-use" class="walkthrough">
       <h2>How to use Audiobook Studio</h2>
-      <p>Follow <em>Asia’s Next Giant in Context</em> from a collection of readings to a six-chapter audiobook. Select any screenshot to enlarge it.</p>
+      <p>Follow <em>How Cities Manage Heat</em>, a sample learning module with two readings. Select a screenshot to enlarge it.</p>
       <div class="walkthrough-steps">
         <article class="walkthrough-step">
           <div>
-            <h3>Create a collection</h3>
-            <p>Open <strong>New book</strong>, choose <strong>Collection of readings</strong>, and add your source files. Under <strong>Narration editions</strong>, choose how to present the readings. <strong>Learning module with an AI presenter</strong> keeps the cleaned articles and adds teaching context, transitions, and questions. Let AI suggest the sequence or keep your upload order.</p>
+            <h3>Create a learning module</h3>
+            <p>Open <strong>New book</strong>, select <strong>Collection of readings</strong>, and add your files. Choose <strong>Learning module with an AI presenter</strong> under <strong>Narration editions</strong>. Keep your upload order or let AI suggest a teaching sequence. Add a listening brief and set the OpenAI draft run limit.</p>
           </div>
-          <a href="images/new-book.webp" aria-label="Enlarge the New Book screenshot">
-            <img src="images/new-book.webp" width="1556" height="1148" loading="lazy" decoding="async" alt="New Book form with Collection of readings selected, source files, book details, and a listening brief.">
+          <a href="images/new-book.webp?v=0.2.14" aria-label="Enlarge the New Book screenshot">
+            <img src="images/new-book.webp?v=0.2.14" width="1600" height="1513" loading="lazy" decoding="async" alt="New Book form with two reading files, Learning module with an AI presenter selected, AI-suggested reading order, and a draft run limit.">
           </a>
         </article>
         <article class="walkthrough-step">
           <div>
             <h3>Review the manuscript</h3>
-            <p>Use the chapter picker to check each draft. For a PDF chapter, you can see where cleanup found passages to revise and open the retained source. Edit and save the narration, then select <strong>Continue to audio</strong>.</p>
+            <p>Use <strong>Chapter or section</strong> to review the introduction, the readings, and the closing discussion. Studio labels presenter passages and original prose in the manuscript. Open the source PDF to compare it with the cleaned narration. Save any edits before continuing to audio.</p>
           </div>
-          <a href="images/studio-manuscript.webp" aria-label="Enlarge the manuscript review screenshot">
-            <img src="images/studio-manuscript.webp" width="1612" height="1096" loading="lazy" decoding="async" alt="Review manuscript tab with six chapters prepared, Industrializing through Learning selected, and an editable narration paragraph.">
+          <a href="images/studio-manuscript.webp?v=0.2.14" aria-label="Enlarge the manuscript review screenshot">
+            <img src="images/studio-manuscript.webp?v=0.2.14" width="1600" height="1213" loading="lazy" decoding="async" alt="Review manuscript for Why Streets Hold Heat, showing the PDF cleanup notice, the source PDF link, and editable presenter context and original prose.">
           </a>
         </article>
         <article class="walkthrough-step">
           <div>
-            <h3>Generate audio</h3>
-            <p>Choose <strong>Whole book</strong> for a chaptered M4B or <strong>Single chapter</strong> to listen in the studio. For Google Chirp 3 HD, review the estimate and approve the run. Follow chapter progress in <strong>Processing Queue</strong>.</p>
+            <h3>Manage readings and chapter order</h3>
+            <p>In <strong>Review manuscript</strong>, open <strong>Manage sources</strong> to add, remove, or restore readings. Use <strong>Reorder chapters</strong> to set the sequence. If you change the sequence, review the presenter script again. Studio keeps transitions for readings that are still adjacent in the drafted order.</p>
           </div>
-          <a href="images/processing-queue.webp" aria-label="Enlarge the Processing Queue screenshot">
-            <img src="images/processing-queue.webp" width="1556" height="958" loading="lazy" decoding="async" alt="Processing Queue showing audiobook generation on chapter four of six and a completed chapter audio job.">
+          <a href="images/manage-sources.webp" aria-label="Enlarge the source management screenshot">
+            <img src="images/manage-sources.webp" width="1600" height="831" loading="lazy" decoding="async" alt="Manage sources shows an active reading, a removed reading with a Restore button, and the form for adding files.">
+          </a>
+        </article>
+        <article class="walkthrough-step">
+          <div>
+            <h3>Generate or update audio</h3>
+            <p>Choose <strong>Whole book</strong> for a chaptered M4B or <strong>Single chapter</strong> for a preview. Use a Mac voice or approve a run limit for Google Chirp 3 HD. After editing a book, check <strong>Chapter audio status</strong> for changes. <strong>Update audiobook</strong> reuses matching recordings. Follow progress in <strong>Processing Queue</strong>.</p>
+          </div>
+          <a href="images/audio-status.webp" aria-label="Enlarge the chapter audio status screenshot">
+            <img src="images/audio-status.webp" width="1600" height="1225" loading="lazy" decoding="async" alt="Generate audio shows a changed reading, a reading added since export, and the Update audiobook button.">
           </a>
         </article>
         <article class="walkthrough-step">
           <div>
             <h3>Listen or export</h3>
-            <p>Open <strong>Export</strong> to play the finished audiobook, change playback speed, download the M4B, or open the chapter guide.</p>
+            <p>Open <strong>Export</strong> to listen in Studio, adjust playback speed, download the M4B, or open the chapter guide.</p>
           </div>
-          <a href="images/studio-playback.webp" aria-label="Enlarge the completed audiobook export screenshot">
-            <img src="images/studio-playback.webp" width="1648" height="856" loading="lazy" decoding="async" alt="Export tab playing the completed six-chapter audiobook, with speed, Download M4B, and Chapter guide controls.">
+          <a href="images/studio-playback.webp?v=0.2.14" aria-label="Enlarge the completed audiobook export screenshot">
+            <img src="images/studio-playback.webp?v=0.2.14" width="1600" height="844" loading="lazy" decoding="async" alt="Export shows a four-chapter learning module with audio controls, playback speed, Download M4B, and Chapter guide.">
           </a>
         </article>
       </div>
@@ -135,7 +144,7 @@
   </main>
   <footer class="wrap">
     <a href="https://github.com/kuanb/technical-audiobook-processor">Source and build instructions</a>
-    <a href="https://github.com/kuanb/technical-audiobook-processor/releases/tag/v0.2.13">Release notes and bundled audio-tool sources</a>
+    <a href="https://github.com/kuanb/technical-audiobook-processor/releases/tag/v0.2.14">Release notes and bundled audio-tool sources</a>
     <a href="https://kuanbutts.com/">Made by Kuan Butts in Oakland, CA</a>
   </footer>
 </body>
