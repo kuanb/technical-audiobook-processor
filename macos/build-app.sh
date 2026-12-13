@@ -32,11 +32,20 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$build_dir/StudioIcon.iconset" -o "$contents/Resources/StudioIcon.icns"
 
+metadata=$("$python" -c '
+from importlib.metadata import distribution
+
+dist = distribution("technical-audiobook-processor")
+metadata = next(path for path in dist.files if path.name == "METADATA")
+print(dist.locate_file(metadata))
+')
+metadata_dir=$(basename "$(dirname "$metadata")")
+
 "$python" -m PyInstaller --noconfirm --onedir --target-architecture "$target_arch" \
   --name studio-server --paths "$root/src" --distpath "$contents/Resources" \
   --workpath "$build_dir/pyinstaller" --specpath "$build_dir" \
   --collect-data audiobook --collect-data certifi --hidden-import pypdf \
-  --copy-metadata technical-audiobook-processor \
+  --add-data "$metadata:$metadata_dir" \
   --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.h11_impl \
   --hidden-import uvicorn.lifespan.on "$root/macos/backend.py"
 
