@@ -12,7 +12,7 @@ KeyName = Literal["google", "openai"]
 
 class DesktopPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    workspace_budget_usd: float = Field(default=0, ge=0, allow_inf_nan=False)
+    workspace_budget_usd: float = Field(default=10.0, ge=0, allow_inf_nan=False)
 
 
 class DesktopSettings:

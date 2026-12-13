@@ -276,6 +276,14 @@ class ApplicationService:
     def synthesize(
         self, publication_id: str, section_id: str, *, live: bool = False
     ) -> tuple[Path, str]:
+        self._require_speech_approval(live)
+        publication = self.load_publication(publication_id)
+        section = publication.section(section_id)
+        section_dir = self.publication_directory(publication.id) / "sections" / section.id
+        with section_render_lock(section_dir):
+            return self._synthesize_section(publication, section)
+
+    def _require_speech_approval(self, live: bool) -> None:
         capabilities = self.providers.speech.capabilities
         if not capabilities.local and (
             not live
@@ -287,11 +295,6 @@ class ApplicationService:
                 code=ProviderErrorCode.BUDGET_EXCEEDED,
                 provider_id=capabilities.provider_id,
             )
-        publication = self.load_publication(publication_id)
-        section = publication.section(section_id)
-        section_dir = self.publication_directory(publication.id) / "sections" / section.id
-        with section_render_lock(section_dir):
-            return self._synthesize_section(publication, section)
 
     def _synthesize_section(
         self, publication: Publication, section: Section, *, job_id: str | None = None
@@ -316,7 +319,9 @@ class ApplicationService:
                     estimates,
                     self.config.providers.max_external_cost_usd,
                 ) as reservation:
-                    return self._render_speech(publication, manuscript, plan, reservation)
+                    return self._render_speech(
+                        publication, manuscript, plan, reservation, job_id=job_id
+                    )
         return self._render_speech(publication, manuscript, plan, job_id=job_id)
 
     def _render_speech(
@@ -427,9 +432,11 @@ class ApplicationService:
             raise JobPaused(job_id)
 
     def queue_local_speech(self, publication_id: str, section_id: str) -> str:
+        return self.queue_speech(publication_id, section_id)
+
+    def queue_speech(self, publication_id: str, section_id: str, *, live: bool = False) -> str:
+        self._require_speech_approval(live)
         capabilities = self.providers.speech.capabilities
-        if not capabilities.local:
-            raise ValueError("Use the CLI to estimate and approve paid speech synthesis")
         publication = self.load_publication(publication_id)
         section = publication.section(section_id)
         return self.store.create_job(
@@ -440,9 +447,9 @@ class ApplicationService:
             voice_name=self.config.voice,
         )
 
-    def run_queued_speech(self, job_id: str) -> None:
+    def run_queued_speech(self, job_id: str, *, live: bool = False) -> None:
         try:
-            job = self._local_speech_job(job_id)
+            job = self._speech_job(job_id, live=live)
             publication = self.load_publication(job["publication_id"])
             section = publication.section(job["section_id"])
             section_dir = self.publication_directory(publication.id) / "sections" / section.id
@@ -467,11 +474,11 @@ class ApplicationService:
                 message="Speech failed",
             )
 
-    def recover_interrupted_speech(self) -> None:
+    def recover_interrupted_speech(self, provider_id: str | None = None) -> None:
         capabilities = self.providers.speech.capabilities
-        if not capabilities.local:
+        if provider_id is None and not capabilities.local:
             return
-        for job in self.store.list_unfinished_speech_jobs(capabilities.provider_id):
+        for job in self.store.list_unfinished_speech_jobs(provider_id or capabilities.provider_id):
             section_dir = (
                 self.publication_directory(job["publication_id"]) / "sections" / job["section_id"]
             )
@@ -483,17 +490,21 @@ class ApplicationService:
                         status="failed",
                         paused=0,
                         message="Speech interrupted",
-                        error="Retry to continue from the retained speech clips.",
+                        error=(
+                            "Choose the same voice again to continue from retained speech clips."
+                            if provider_id
+                            else "Retry to continue from the retained speech clips."
+                        ),
                     )
             except SectionBusy:
                 continue
 
-    def _local_speech_job(self, job_id: str) -> dict:
+    def _speech_job(self, job_id: str, *, live: bool = False) -> dict:
+        self._require_speech_approval(live)
         job = self.store.get_job(job_id)
         capabilities = self.providers.speech.capabilities
         if (
             job["stage"] != "speech"
-            or not capabilities.local
             or job["provider_id"] not in (None, capabilities.provider_id)
             or job["voice_name"] not in (None, self.config.voice)
         ):
@@ -501,7 +512,7 @@ class ApplicationService:
         return job
 
     def pause_speech_job(self, job_id: str) -> dict:
-        job = self._local_speech_job(job_id)
+        job = self._speech_job(job_id)
         queued = self.store.update_job(
             job_id, if_status=("queued",), paused=1, status="paused", message="Paused by user"
         )
@@ -512,7 +523,7 @@ class ApplicationService:
         return job
 
     def resume_speech_job(self, job_id: str) -> dict:
-        job = self._local_speech_job(job_id)
+        job = self._speech_job(job_id)
         resumed = self.store.update_job(
             job_id,
             if_status=("paused",),
@@ -525,7 +536,7 @@ class ApplicationService:
         return job
 
     def queue_speech_retry(self, job_id: str) -> str:
-        job = self._local_speech_job(job_id)
+        job = self._speech_job(job_id)
         if job["status"] != "failed":
             raise ValueError("Only failed speech jobs can be retried")
         return self.queue_local_speech(job["publication_id"], job["section_id"])

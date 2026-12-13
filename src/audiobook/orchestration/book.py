@@ -161,6 +161,16 @@ def export_book(
             "audio_file": audio.name,
             "partial": partial,
             "omitted_section_ids": omitted,
+            "voices": [
+                {"provider": provider, "voice": voice}
+                for provider, voice in sorted(
+                    {
+                        (chunk.provider, chunk.voice)
+                        for _, _, render in ordered
+                        for chunk in render.chunks
+                    }
+                )
+            ],
             "chapters": [
                 {
                     **asdict(timing),

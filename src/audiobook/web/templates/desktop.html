@@ -1,4 +1,24 @@
-{% from "player_controls.html" import playback_speed %}
+{% from "player_controls.html" import playback_speed, speech_model %}
+{% macro render_form(action, label) %}
+  <form action="{{ action }}" method="post" class="setup-card setup-form" data-busy="Queueing audio…">
+    <label>Voice
+      <select name="voice">
+        <option value="cloud"{% if voice == 'cloud' %} selected{% endif %}>{{ speech_model('google', google_voice) }} · {{ google_voice }}</option>
+        <option value="local"{% if voice == 'local' %} selected{% endif %}>Mac voice · {{ local_voice }} · Free</option>
+      </select>
+    </label>
+    {% if google_configured %}
+      <p class="hint">Chirp 3 HD is the default because your Google Cloud key is saved.</p>
+    {% else %}
+      <p class="hint">Add a Google Cloud Text-to-Speech key <a href="/desktop/settings">in Settings</a> to use Chirp 3 HD.</p>
+    {% endif %}
+    {% if estimate is not none %}<p>Estimated Google cost <strong>USD {{ '%.6f'|format(estimate) }}</strong></p>{% endif %}
+    <label>Google run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="{{ run_limit }}"></label>
+    <p class="hint">USD {{ '%.6f'|format(remaining_budget) }} remaining in this workspace. <a href="/desktop/settings">Workspace settings</a></p>
+    <label class="check"><input type="checkbox" name="approve" value="true"> Approve sending the reviewed narration to Google Cloud within this limit</label>
+    <button class="button primary">{{ label }}</button>
+  </form>
+{% endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -21,7 +41,7 @@
       <form class="setup-form" action="/desktop/settings" method="post">
         <section class="setup-card mint">
           <h2>Google Cloud narration</h2>
-          <p>Use a restricted API key from a billing-enabled project with Text-to-Speech enabled.</p>
+          <p>Use a restricted API key from a billing-enabled project with Text-to-Speech enabled. Saving a key selects Chirp 3 HD by default for new renders.</p>
           <label>Google Cloud API key
             <input name="google_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.google else 'Paste your key' }}">
           </label>
@@ -79,6 +99,12 @@
         </section>
         <button class="button primary">Create book</button>
       </form>
+    {% elif view == 'section' %}
+      <a class="text-button" href="/?publication_id={{ publication.id }}&amp;section_id={{ section.id }}">← Back to manuscript</a>
+      <h1>Generate section audio</h1>
+      <p>{{ section.title }} · <a href="/desktop/books/{{ publication.id }}">Render the whole book</a></p>
+      {% if not prepared %}<p class="hint">Prepare and review the manuscript before using Chirp 3 HD.</p>{% endif %}
+      {{ render_form('/desktop/sections/' ~ publication.id ~ '/' ~ section.id ~ '/render', 'Generate section audio') }}
     {% else %}
       <a class="text-button" href="/?publication_id={{ publication.id }}">← Back to manuscript</a>
       <h1>{{ publication.metadata.title }}</h1>
@@ -87,15 +113,8 @@
       {% if sections and ready < sections|length %}
         <form action="/desktop/books/{{ publication.id }}/prepare" method="post" data-busy="Preparing chapters…"><button class="button primary">Prepare all chapters</button></form>
       {% elif ready %}
-        <form action="/desktop/books/{{ publication.id }}/render" method="post" class="setup-card setup-form">
-          <h2>Render audiobook</h2>
-          <label>Voice <select name="voice"><option value="local">Mac voice · Free</option>
-            {% if estimate is not none %}<option value="cloud">Google Chirp 3 HD · estimated USD {{ '%.5f'|format(estimate) }}</option>{% endif %}
-          </select></label>
-          <label>Cloud run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="0"></label>
-          <label class="check"><input type="checkbox" name="approve" value="true"> Send reviewed narration to Google Cloud if Chirp is selected</label>
-          <button class="button primary">Render audiobook</button>
-        </form>
+        <h2>Render audiobook</h2>
+        {{ render_form('/desktop/books/' ~ publication.id ~ '/render', 'Render audiobook') }}
       {% endif %}
       <section class="book-exports">
         <h2>Exports</h2>
@@ -104,6 +123,7 @@
           <article class="setup-card mint" data-audio-player>
             <h3>{{ export.title }}</h3>
             <p>{{ export.chapter_count }} chapters · {{ '%d:%02d'|format(export.seconds // 60, export.seconds % 60) }}</p>
+            {% for narration in export.voices %}<p>{{ speech_model(narration.provider, narration.voice) }} · {{ narration.voice }}</p>{% endfor %}
             <audio controls preload="metadata" src="{{ base }}/audiobook.m4b"></audio>
             <div class="player-actions">
               {{ playback_speed(export.title) }}

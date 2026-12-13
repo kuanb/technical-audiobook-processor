@@ -8,3 +8,9 @@
     </select>
   </label>
 {%- endmacro %}
+{% macro speech_model(provider, voice) -%}
+  {%- if provider == 'google' -%}Google Cloud{% if voice and 'Chirp3-HD' in voice %} · Chirp 3 HD{% endif %}
+  {%- elif provider == 'macos' -%}Mac voice
+  {%- else -%}{{ provider or 'Local voice' }}
+  {%- endif -%}
+{%- endmacro %}

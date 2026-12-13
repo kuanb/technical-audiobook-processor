@@ -4,14 +4,17 @@ import math
 import re
 import shutil
 from contextlib import suppress
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from audiobook.domain.models import Publication, Section
 from audiobook.orchestration.intake import READING_FORMATS, create_project
 from audiobook.orchestration.library import (
     book_exports,
@@ -21,6 +24,7 @@ from audiobook.orchestration.library import (
 )
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
+from audiobook.providers.google_tts import DEFAULT_VOICE
 from audiobook.providers.openai_draft import OpenAIDraftProvider
 from audiobook.web.desktop_settings import DesktopPreferences, DesktopSettings
 
@@ -30,6 +34,7 @@ MEDIA_TYPES = {
     "chapters.json": "application/json",
 }
 BOOK_ID = re.compile(r"(?:partial-)?book-[0-9a-f]{12}")
+RenderVoice = Literal["cloud", "local"]
 
 
 def desktop_routes(
@@ -43,11 +48,88 @@ def desktop_routes(
     def redirect(path: str, **params: str):
         return RedirectResponse(path + (f"?{urlencode(params)}" if params else ""), status_code=303)
 
-    def publication_for(identifier: str):
+    def publication_for(identifier: str) -> Publication:
         try:
             return service.load_publication(identifier)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Book not found") from exc
+
+    def section_for(publication: Publication, identifier: str) -> Section:
+        try:
+            return publication.section(identifier)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Section not found") from exc
+
+    def remaining_budget(cap: float) -> float:
+        configured_cap = service.config.workspace_budget_usd
+        if configured_cap is not None:
+            cap = min(cap, configured_cap)
+        spent = service.speech_budget.summary()["total_micros"]
+        cap_micros = int(Decimal(str(cap)) * MICROS_PER_USD)
+        return max(0, cap_micros - spent) / MICROS_PER_USD
+
+    def estimate_for(
+        selected: ApplicationService, publication: Publication, sections: tuple[Section, ...]
+    ) -> float:
+        return math.fsum(
+            selected.plan_synthesis(publication.id, section.id).estimated_cost_usd
+            for section in sections
+        )
+
+    def render_options(
+        publication: Publication,
+        sections: tuple[Section, ...],
+        voice: RenderVoice | None,
+        run_limit: float | None,
+    ) -> dict:
+        cap = settings.preferences().workspace_budget_usd
+        google_configured = False
+        with suppress(ValueError):
+            google_configured = settings.has_key("google")
+        estimate = None
+        if sections:
+            with suppress(ValueError, RuntimeError):
+                estimate = estimate_for(cloud_speech(service, cap), publication, sections)
+        remaining = remaining_budget(cap)
+        return {
+            "voice": voice or ("cloud" if google_configured else "local"),
+            "google_voice": DEFAULT_VOICE,
+            "local_voice": service.config.voice,
+            "google_configured": google_configured,
+            "estimate": estimate,
+            "remaining_budget": remaining,
+            "run_limit": remaining if run_limit is None else run_limit,
+        }
+
+    def approved_cloud(
+        publication: Publication,
+        sections: tuple[Section, ...],
+        run_limit: float,
+        approve: bool,
+    ) -> ApplicationService:
+        cap = settings.preferences().workspace_budget_usd
+        if not approve:
+            raise ValueError("Check the approval box to render with Google Cloud.")
+        if not math.isfinite(run_limit) or not 0 < run_limit <= remaining_budget(cap):
+            raise ValueError("Enter a positive run limit within the remaining workspace budget.")
+        key = settings.get_key("google")
+        if not key:
+            raise ValueError("Add a Google Cloud Text-to-Speech key in Settings.")
+        selected = cloud_speech(service, cap, key=key, run_limit=run_limit)
+        estimate = estimate_for(selected, publication, sections)
+        if estimate > run_limit:
+            raise ValueError(f"The render estimate is USD {estimate:.6f}. Enter a covering limit.")
+        return selected
+
+    def render_error(
+        path: str, error: str | Exception, voice: RenderVoice, run_limit: float
+    ) -> RedirectResponse:
+        return redirect(
+            path,
+            error=str(error),
+            voice=voice,
+            run_limit=str(run_limit) if math.isfinite(run_limit) else "0",
+        )
 
     @router.get("/settings")
     def show_settings(request: Request, error: str = "", saved: bool = False):
@@ -69,14 +151,18 @@ def desktop_routes(
 
     @router.post("/settings")
     def update_settings(
-        workspace_budget_usd: float = Form(0),
+        workspace_budget_usd: float | None = Form(None),
         google_key: str = Form(""),
         openai_key: str = Form(""),
         clear_google: bool = Form(False),
         clear_openai: bool = Form(False),
     ):
         try:
-            preferences = DesktopPreferences(workspace_budget_usd=workspace_budget_usd)
+            preferences = (
+                settings.preferences()
+                if workspace_budget_usd is None
+                else DesktopPreferences(workspace_budget_usd=workspace_budget_usd)
+            )
             for name, value, clear in (
                 ("google", google_key, clear_google),
                 ("openai", openai_key, clear_openai),
@@ -174,29 +260,75 @@ def desktop_routes(
             )
         return redirect("/", publication_id=publication.id)
 
+    @router.get("/sections/{publication_id}/{section_id}/render")
+    def section_audio(
+        request: Request,
+        publication_id: str,
+        section_id: str,
+        error: str = "",
+        voice: RenderVoice | None = None,
+        run_limit: float | None = None,
+    ):
+        publication = publication_for(publication_id)
+        section = section_for(publication, section_id)
+        prepared = service.load_manuscript(publication.id, section.id) is not None
+        return page(
+            request,
+            "section",
+            publication=publication,
+            section=section,
+            prepared=prepared,
+            error=error,
+            **render_options(publication, (section,) if prepared else (), voice, run_limit),
+        )
+
+    @router.post("/sections/{publication_id}/{section_id}/render")
+    def queue_section(
+        publication_id: str,
+        section_id: str,
+        background_tasks: BackgroundTasks,
+        voice: RenderVoice = Form(...),
+        run_limit: float = Form(0),
+        approve: bool = Form(False),
+    ):
+        publication = publication_for(publication_id)
+        section = section_for(publication, section_id)
+        path = f"/desktop/sections/{publication.id}/{section.id}/render"
+        live = voice == "cloud"
+        try:
+            selected = (
+                approved_cloud(publication, (section,), run_limit, approve) if live else service
+            )
+            job = selected.queue_speech(publication.id, section.id, live=live)
+            background_tasks.add_task(selected.run_queued_speech, job, live=live)
+        except (ValueError, RuntimeError) as exc:
+            return render_error(path, exc, voice, run_limit)
+        return redirect("/", publication_id=publication.id, section_id=section.id)
+
     @router.get("/books/{publication_id}")
-    def book(request: Request, publication_id: str, error: str = "", queued: bool = False):
+    def book(
+        request: Request,
+        publication_id: str,
+        error: str = "",
+        queued: bool = False,
+        voice: RenderVoice | None = None,
+        run_limit: float | None = None,
+    ):
         publication = publication_for(publication_id)
         sections = narrated_sections(publication)
         prepared = [s for s in sections if service.load_manuscript(publication.id, s.id)]
-        preference = settings.preferences()
-        estimate = None
-        if sections and len(prepared) == len(sections):
-            cloud = cloud_speech(service, preference.workspace_budget_usd)
-            with suppress(ValueError, RuntimeError):
-                estimate = math.fsum(
-                    cloud.plan_synthesis(publication.id, s.id).estimated_cost_usd for s in sections
-                )
         return page(
             request,
             "book",
             publication=publication,
             sections=sections,
             ready=len(prepared),
-            exports=book_exports(service.publication_directory(publication.id)),
-            estimate=estimate,
+            exports=book_exports(service.publication_directory(publication.id), service.store),
             error=error,
             queued=queued,
+            **render_options(
+                publication, sections if len(prepared) == len(sections) else (), voice, run_limit
+            ),
         )
 
     @router.post("/books/{publication_id}/prepare")
@@ -211,7 +343,7 @@ def desktop_routes(
     def queue_book(
         publication_id: str,
         background_tasks: BackgroundTasks,
-        voice: str = Form("local"),
+        voice: RenderVoice = Form(...),
         run_limit: float = Form(0),
         approve: bool = Form(False),
     ):
@@ -221,36 +353,22 @@ def desktop_routes(
         if not sections or any(
             service.load_manuscript(publication.id, s.id) is None for s in sections
         ):
-            return redirect(path, error="Prepare the chapters before rendering.")
+            return render_error(path, "Prepare the chapters before rendering.", voice, run_limit)
         live = voice == "cloud"
-        selected = service
         try:
-            if live:
-                preference = settings.preferences()
-                if (
-                    not approve
-                    or not math.isfinite(run_limit)
-                    or not 0 < run_limit <= preference.workspace_budget_usd
-                ):
-                    raise ValueError("Approve a run limit within the workspace budget in Settings.")
-                key = settings.get_key("google")
-                if not key:
-                    raise ValueError("Add a Google Cloud Text-to-Speech key in Settings.")
-                selected = cloud_speech(
-                    service, preference.workspace_budget_usd, key=key, run_limit=run_limit
-                )
-                estimate = math.fsum(
-                    selected.plan_synthesis(publication.id, s.id).estimated_cost_usd
-                    for s in sections
-                )
-                if estimate > run_limit:
-                    raise ValueError(
-                        f"The render estimate is USD {estimate:.5f}. Enter a covering limit."
-                    )
-            job = service.store.create_job(publication.id, None, "book")
+            selected = (
+                approved_cloud(publication, sections, run_limit, approve) if live else service
+            )
+            job = service.store.create_job(
+                publication.id,
+                None,
+                "book",
+                provider_id=selected.providers.speech.capabilities.provider_id,
+                voice_name=selected.config.voice,
+            )
             background_tasks.add_task(render_book, selected, publication.id, job, live=live)
         except (ValueError, RuntimeError) as exc:
-            return redirect(path, error=str(exc))
+            return render_error(path, exc, voice, run_limit)
         return redirect(path, queued="true")
 
     @router.get("/books/{publication_id}/{book_id}/{filename}")
