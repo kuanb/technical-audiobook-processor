@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError, version
 from traceback import walk_tb
 
+from audiobook import __version__
 from audiobook.providers.contracts import ProviderError
 
 
 def failure_details(exc: Exception) -> dict[str, str | int]:
-    try:
-        app_version = version("technical-audiobook-processor")
-    except PackageNotFoundError:
-        app_version = "Unknown"
     details: dict[str, str | int] = {
-        "App version": app_version,
+        "App version": __version__,
         "Exception": type(exc).__name__,
     }
     if isinstance(exc, ProviderError):

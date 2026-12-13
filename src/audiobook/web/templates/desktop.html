@@ -1,10 +1,13 @@
 {% extends "studio_shell.html" %}
 {% from "job_cards.html" import job_card with context %}
-{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details'}[view] %}
+{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details', 'chapter_order': 'Reorder chapters'}[view] %}
 {% block workspace %}
   <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
   <div class="desktop-content">
-    <header class="view-heading"><h1>{{ page_title }}</h1></header>
+    <header class="view-heading">
+      <h1>{{ page_title }}</h1>
+      {% if view == 'settings' %}<p class="hint">Audiobook Studio version {{ app_version }}</p>{% endif %}
+    </header>
     {% if error %}<p class="form-error" role="alert">{{ error }}{% if diagnostic_id %} <a href="/desktop/diagnostics/{{ diagnostic_id }}">Error details</a>{% endif %}</p>{% endif %}
     {% if view == 'settings' %}
       <p class="hint">Both cloud keys use one Mac Keychain entry. Audiobook Studio can reuse approved access for this session. The Mac voice works without keys.</p>
@@ -86,6 +89,33 @@
           <span class="hint">Opens the manuscript for review.</span>
         </div>
       </form>
+    {% elif view == 'chapter_order' %}
+      <h2>{{ publication.metadata.title }}</h2>
+      <p class="hint">The next audiobook export uses this chapter order.</p>
+      {% if saved %}<p class="form-status" role="status">Chapter order saved.</p>{% endif %}
+      <ol class="chapter-order">
+        {% for chapter in chapters %}
+          {% set position = loop.index0 %}
+          <li>
+            <div class="chapter-order-row">
+              <strong>{{ chapter.title }}</strong>
+              <div class="workflow-actions">
+                {% for direction, neighbor in [('up', position - 1), ('down', position + 1)] %}
+                  {% if 0 <= neighbor < chapters | length %}
+                    <form action="/desktop/books/{{ publication.id }}/chapter-order/{{ chapter.id | urlencode }}" method="post">
+                      <input type="hidden" name="neighbor_id" value="{{ chapters[neighbor].id }}">
+                      <button class="button secondary" name="direction" value="{{ direction }}" aria-label="Move {{ chapter.title }} {{ direction }}">Move {{ direction }}</button>
+                    </form>
+                  {% else %}
+                    <button class="button secondary" type="button" disabled>Move {{ direction }}</button>
+                  {% endif %}
+                {% endfor %}
+              </div>
+            </div>
+          </li>
+        {% endfor %}
+      </ol>
+      <a class="button primary" href="/?publication_id={{ publication.id | urlencode }}">Back to manuscript</a>
     {% elif view == 'remove' %}
       <section class="setup-card">
         <h2>{{ book.metadata.title }}</h2>

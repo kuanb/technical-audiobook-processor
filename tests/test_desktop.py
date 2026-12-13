@@ -13,6 +13,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
+from audiobook import __version__
 from audiobook.config import AppConfig
 from audiobook.orchestration import ApplicationService
 from audiobook.providers.contracts import DraftRequest, SpeechRequest
@@ -85,6 +86,7 @@ def test_desktop_settings_require_a_local_session_and_never_echo_keys(desktop):
         data={"workspace_budget_usd": "10", "openai_key": "example-only"},
     )
     assert response.status_code == 200 and "Settings saved." in response.text
+    assert f"Audiobook Studio version {__version__}" in response.text
     assert json.loads(values["providers-v1"]) == {"openai": "example-only"}
     assert "example-only" not in response.text
     assert "example-only" not in (service.config.workspace / "desktop-settings.json").read_text()
@@ -134,7 +136,7 @@ def test_legacy_keys_migrate_only_on_use_and_removal_clears_both_locations(tmp_p
 @pytest.mark.skipif(
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Requires media tools"
 )
-def test_desktop_collection_renders_a_local_chaptered_book(desktop):
+def test_desktop_collection_renders_a_local_chaptered_book(desktop, monkeypatch):
     client, service, _ = desktop
     _sign_in(client)
     response = client.post(
@@ -211,8 +213,34 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
         == "Clear chapter title"
     )
     assert restarted.load_manuscript(publication_id, "reading-01").entries == original.entries
+    order_url = f"{base}/chapter-order"
+    move_url = f"{order_url}/reading-02"
+    review_page = client.get(f"/?publication_id={publication_id}")
+    assert f'href="{order_url}"' in review_page.text
+    moved = client.post(move_url, data={"direction": "up", "neighbor_id": "reading-01"})
+    assert "Chapter order saved." in moved.text
+    stale = client.post(move_url, data={"direction": "up", "neighbor_id": "reading-01"})
+    assert "The chapter order changed." in stale.text
+    reordered = ApplicationService(service.config).load_publication(publication_id)
+    assert [(s.id, s.ordinal) for s in reordered.sections] == [("reading-02", 0), ("reading-01", 1)]
     assert raw_path.read_bytes() == raw_ir
     assert client.get(f"{export}/audiobook.m4b").content == audio_path.read_bytes()
+    assert client.get(f"{export}/chapters.json").json() == manifest
+
+    def unexpected_synthesis(*args, **kwargs):
+        pytest.fail("Reordering should reuse existing speech clips.")
+
+    monkeypatch.setattr(MockSpeechProvider, "synthesize", unexpected_synthesis)
+    assert client.post(f"{base}/render", data={"voice": "local"}).status_code == 200
+    new_job = next(j for j in service.store.list_jobs() if j["stage"] == "book")
+    assert new_job["status"] == "completed" and new_job["id"] != job["id"]
+    new_export = f"{base}/{Path(new_job['output_path']).parent.name}"
+    assert [
+        c["section_id"] for c in client.get(f"{new_export}/chapters.json").json()["chapters"]
+    ] == [
+        "reading-02",
+        "reading-01",
+    ]
 
     # Reproduce the saved export layout of previous versions.
     audio_path.rename(audio_path.with_name("audiobook.m4b"))
@@ -644,3 +672,44 @@ def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path,
     publication_id = imported.url.params["publication_id"]
     manuscript = service.load_manuscript(publication_id, "reading-01")
     assert manuscript.text == "Read this page exactly.\n\nRead the scanned second page."
+
+
+def test_pdf_cleanup_reviews_existing_manuscripts_and_feeds_speech(desktop, monkeypatch):
+    from audiobook.packaging.anthology import ReadingPart
+
+    client, service, _ = desktop
+    _sign_in(client)
+    page = (
+        "Test chapter\nPage 1 of 1\nPRINTED FROM OXFORD SCHOLARSHIP ONLINE.\n"
+        "Copyright notice. Subscriber: Library; date: 17 June 2020\n"
+        "The manuscript starts with a useful sentence."
+    )
+    monkeypatch.setattr(
+        "audiobook.orchestration.intake._pdf_parts",
+        lambda *_: ("Sample PDF", (ReadingPart(heading="Page 1", paragraphs=(page,)),)),
+    )
+    source = b"%PDF retained source"
+    added = client.post("/import", files={"source": ("chapter.pdf", source, "application/pdf")})
+    pid = added.url.params["publication_id"]
+    sid = "reading-01"
+    path = service.manuscript_path(pid, sid)
+    stored = path.read_bytes()
+    assert b"Copyright notice" in stored
+    assert "The manuscript starts with a useful sentence." in added.text
+    assert "Copyright notice" not in added.text
+    assert "PDF cleanup checked this chapter" in added.text
+    assert client.get(f"/desktop/books/{pid}/sections/{sid}/source-pdf").content == source
+    assert path.read_bytes() == stored
+
+    manuscript = service.load_manuscript(pid, sid)
+    assert manuscript.text == "The manuscript starts with a useful sentence."
+    assert [clip.request.text for clip in service.plan_synthesis(pid, sid).clips] == [
+        manuscript.text
+    ]
+    entry = manuscript.entries[0]
+    service.update_entry(pid, sid, entry.id, manuscript.text)
+    assert path.read_bytes() == stored
+    service.update_entry(pid, sid, entry.id, "A saved narration edit replaces this entry.")
+    rechecked, _ = service.prepare(pid, sid)
+    assert rechecked.text == "A saved narration edit replaces this entry."
+    assert "Copyright notice" in service.load_publication(pid).section(sid).blocks[-1].text

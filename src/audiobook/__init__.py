@@ -1,3 +1,8 @@
 """Technical Audiobook Processor."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("technical-audiobook-processor")
+except PackageNotFoundError:
+    __version__ = "Unknown"

@@ -113,8 +113,12 @@
                   </form>
                 {% endif %}
                 {% if book_ready or manuscript %}<a class="button {{ 'primary' if book_ready else 'secondary' }}" href="/?{{ book_query }}&amp;step=audio{{ '&scope=chapter' if not book_ready }}">Continue to audio</a>{% endif %}
+                {% if can_reorder_chapters %}<a class="button secondary" href="/desktop/books/{{ publication.id | urlencode }}/chapter-order">Reorder chapters</a>{% endif %}
               </div>
               {% if publication.sections | length > 1 %}{{ chapter_picker(publication, section, 'review') }}{% endif %}
+              {% if pdf_cleanup_count is defined %}
+                <p class="hint">PDF cleanup checked this chapter{% if pdf_cleanup_count %} and flagged {{ pdf_cleanup_count }} {{ 'passage' if pdf_cleanup_count == 1 else 'passages' }} for cleanup{% endif %}.{% if pdf_source_ready %} <a href="/desktop/books/{{ publication.id | urlencode }}/sections/{{ section.id | urlencode }}/source-pdf" target="_blank" rel="noopener">Open source PDF</a>{% endif %}</p>
+              {% endif %}
               {% if section %}
                 <details class="chapter-title-editor">
                   <summary>Edit chapter title</summary>

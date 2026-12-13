@@ -67,6 +67,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .library-entry h2 { margin: 0; }
 .library-entry h2 a { color: inherit; text-underline-offset: 3px; }
 .library-entry p { margin-bottom: 0; }
+.chapter-order { margin: 16px 0 24px; padding-inline-start: 26px; }
+.chapter-order li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.chapter-order-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.chapter-order-row strong { overflow-wrap: anywhere; }
+.chapter-order .button:disabled { opacity: .45; cursor: default; }
 .button.danger { border-color: var(--red); }
 .edition-banner {
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 28px;
