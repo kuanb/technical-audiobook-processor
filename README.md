@@ -2,7 +2,9 @@
 
 ## Mac app
 
-Download Audiobook Studio for Apple silicon from the [project page](https://kuanbutts.com/technical-audiobook-processor/). The app bundles the local processing server and audio tools. It uses macOS 13 or later. In **File → Open Library Folder**, select an existing workspace to see your books and renders. **New book** accepts a collection, a structured paper, or a DRM-free book. A listening brief can guide optional OpenAI collection drafts from supplied text. Open a book and follow **Review manuscript → Generate audio → Export**. The **Processing Queue** in the sidebar shows progress and recent jobs.
+Download Audiobook Studio for Apple silicon from the [project page](https://kuanbutts.com/technical-audiobook-processor/). The app bundles the local processing server and audio tools. It uses macOS 13 or later. In **File → Open Library Folder**, select an existing workspace to see your books and renders. **New book** accepts a collection, a technical paper, or a DRM-free book. Choose original text, an OpenAI summary guided by a listening brief, or both as separate library entries. Open a book and follow **Review manuscript → Generate audio → Export**. The **Processing Queue** shows progress and recent jobs.
+
+**Import publication** accepts JATS XML, DRM-free EPUB, and PDFs with selectable text. Use JATS XML with a companion PDF to include structured figures and tables. Import errors appear on the Library overview. Use **Remove** to move a book into **Recently removed** and **Restore** to bring it back with its manuscript and audio. Open a summary and choose **Create original text edition** to recover a full-text edition from its retained sources.
 
 The local Mac voice works without API keys. Add an OpenAI API key for drafts or a restricted Google Cloud Text-to-Speech API key for Chirp in **Settings**. Keys go into Mac Keychain. A saved Google key selects Chirp 3 HD in **Generate audio** for both chapter and whole-book renders. New workspaces start with a $10 cumulative cloud budget. Review the estimate and approve a separate run limit before rendering with Google. Source files and audio remain in the selected library folder.
 
@@ -19,7 +21,7 @@ Requirements: Python 3.12+, FFmpeg and macOS `say` for the zero-cost voice demo.
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e '.[dev,pdf]'
 audiobook serve
 ```
 

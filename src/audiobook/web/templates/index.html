@@ -2,9 +2,11 @@
 {% from "book_controls.html" import chapter_picker %}
 {% block workspace %}
       <header class="toolbar">
-        <div class="breadcrumbs"><span>Library</span><b>›</b><span>{{ publication.metadata.title if publication else 'Welcome' }}</span></div>
+        <div class="breadcrumbs"><span>Library</span>{% if publication %}<b>›</b><span>{{ publication.metadata.title }}</span>{% endif %}</div>
         <div class="toolbar-actions">
-          {% if publication and section and not desktop_enabled %}
+          {% if publication and desktop_enabled %}
+            <a class="button secondary" href="/desktop/books/{{ publication.id }}/remove">Remove from Library</a>
+          {% elif publication and section %}
             <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/prepare" method="post">
               <button class="button secondary">Prepare manuscript</button>
             </form>
@@ -15,9 +17,36 @@
         </div>
       </header>
 
-      {% if error %}<div class="error-banner"><strong>Processing failed</strong><span>{{ error }}</span></div>{% endif %}
+      {% if error %}
+        <div class="error-banner" role="alert">
+          <strong>{{ 'Could not import ' ~ import_file_name if import_file_name else 'Processing failed' }}</strong>
+          <span>{{ error }}</span>
+        </div>
+      {% endif %}
 
-      {% if not publication %}
+      {% if not publication and desktop_enabled %}
+        <section class="desktop-content" aria-labelledby="library-title">
+          <header class="view-heading"><h1 id="library-title">Library</h1></header>
+          <div class="workflow-actions">
+            <a class="button primary" href="/desktop/new">New book</a>
+            <button class="button secondary" id="welcome-import">Import publication</button>
+            <a class="button secondary" href="/desktop/library/removed">Recently removed</a>
+          </div>
+          <div class="library-list">
+            {% for item in state.publications %}
+              <article class="setup-card library-entry">
+                <div>
+                  <h2><a href="/?publication_id={{ item.id }}">{{ item.title }}</a></h2>
+                  {% if item.authors %}<p class="hint">{{ item.authors | join(', ') }}</p>{% endif %}
+                </div>
+                <a class="button secondary" href="/desktop/books/{{ item.id }}/remove" aria-label="Remove {{ item.title }} from Library">Remove</a>
+              </article>
+            {% else %}
+              <p class="hint">Import a JATS XML, EPUB, or text PDF to start your library.</p>
+            {% endfor %}
+          </div>
+        </section>
+      {% elif not publication %}
         <section class="welcome">
           <div class="welcome-icon">◫</div>
           <h1>Build a technical audiobook</h1>
@@ -47,6 +76,18 @@
               {% endfor %}
             </ol>
           </nav>
+          {% if summary_edition or other_edition %}
+            <div class="edition-banner">
+              {% if summary_edition %}<strong>OpenAI summary edition</strong>{% else %}<strong>Original text edition</strong>{% endif %}
+              {% if other_edition %}
+                <a class="button secondary" href="/?publication_id={{ other_edition.id }}">{{ 'Open original text' if summary_edition else 'Open OpenAI summary' }}</a>
+              {% elif can_recover_original %}
+                <form action="/desktop/books/{{ publication.id }}/original" method="post" data-busy="Preparing original text…">
+                  <button class="button secondary">Create original text edition</button>
+                </form>
+              {% endif %}
+            </div>
+          {% endif %}
         {% endif %}
 
         {% if desktop_enabled and step != 'review' %}
@@ -131,7 +172,7 @@
                     {% set replacement = replacements.get(entry.replacement_id) %}
                     <article class="manuscript-entry {% if entry.entry_type == 'editorial_replacement' %}replacement{% endif %}">
                       <div class="entry-meta">
-                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% elif entry.edited %}<span>Edited narration</span>{% else %}<span>Original prose</span>{% endif %}
+                        {% if entry.entry_type == 'editorial_replacement' %}<span class="badge">Editorial insert</span><a href="#source-{{ entry.source_block_id }}">{{ entry.source_label }}</a>{% elif entry.edited %}<span>Edited narration</span>{% elif summary_edition %}<span>Summary draft</span>{% else %}<span>Original prose</span>{% endif %}
                         <code>{{ entry.source_block_id }}</code>
                       </div>
                       {% if replacement and replacement.uncertainty %}<small class="source-location">{{ replacement.uncertainty }}</small>{% endif %}

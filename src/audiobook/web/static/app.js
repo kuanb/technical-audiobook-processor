@@ -37,19 +37,30 @@ for (const eventName of ["dragleave", "drop"]) {
 }
 dropZone?.addEventListener("drop", (event) => {
   const files = [...event.dataTransfer.files];
-  const source = files.find((file) => /\.(xml|jats|epub)$/i.test(file.name));
   const pdf = files.find((file) => /\.pdf$/i.test(file.name));
+  const structuredSource = files.find((file) => /\.(xml|jats|epub)$/i.test(file.name));
+  const source = structuredSource || (document.body.classList.contains("studio-desktop") && (pdf || files[0]));
   if (!source) return;
   const sourceTransfer = new DataTransfer();
   sourceTransfer.items.add(source);
   sourceInput.files = sourceTransfer.files;
-  if (pdf) {
+  if (pdf && structuredSource) {
     const visualTransfer = new DataTransfer();
     visualTransfer.items.add(pdf);
     document.querySelector("#visual-input").files = visualTransfer.files;
   }
   importForm.submit();
 });
+
+const edition = document.querySelector("[data-edition-choice]");
+if (edition) {
+  const draftOptions = document.querySelector("[data-draft-options]");
+  const showDraftOptions = () => {
+    draftOptions.hidden = edition.value === "original";
+  };
+  edition.addEventListener("change", showDraftOptions);
+  showDraftOptions();
+}
 
 document.querySelectorAll("[data-panel]").forEach((button) => {
   button.addEventListener("click", () => {

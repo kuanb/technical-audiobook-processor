@@ -96,7 +96,7 @@ class ApplicationService:
         source_dir = publication_dir / "source"
         with _file_lock(source_dir / ".import.lock"):
             try:
-                publication = self.load_publication(preliminary.id)
+                publication = self.store.load_publication(preliminary.id, include_removed=True)
             except KeyError:
                 retained_source = source_dir / source.name
                 _retain_file(source, retained_source)

@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.ingestion.epub import read_epub_image
+from audiobook.orchestration.intake import create_project, edition_details
 from audiobook.orchestration.library import recover_interrupted_books
 from audiobook.orchestration.service import ApplicationService
 from audiobook.web.desktop_routes import (
@@ -118,6 +119,7 @@ def create_app(
         publication_id: str | None = None,
         section_id: str | None = None,
         error: str | None = None,
+        import_file_name: str | None = None,
         step: WorkflowStep = "review",
         scope: AudioScope = "book",
         voice: RenderVoice | None = None,
@@ -132,7 +134,9 @@ def create_app(
         local_render = None
         alternate_renders = []
         publications = state["publications"]
-        selected_id = publication_id or (publications[0]["id"] if publications else None)
+        selected_id = publication_id
+        if not selected_id and not desktop_enabled and not import_file_name and publications:
+            selected_id = publications[0]["id"]
         if selected_id:
             try:
                 publication = service.load_publication(selected_id)
@@ -176,6 +180,7 @@ def create_app(
                 voice=voice,
                 run_limit=run_limit,
             )
+            workflow.update(edition_details(service, publication.id))
         return templates.TemplateResponse(
             request,
             "index.html",
@@ -192,6 +197,7 @@ def create_app(
                 "local_render": local_render,
                 "alternate_renders": alternate_renders,
                 "error": error,
+                "import_file_name": import_file_name,
                 "desktop_enabled": desktop_enabled,
                 "step": step,
                 "scope": scope,
@@ -204,17 +210,18 @@ def create_app(
         return JSONResponse(service.state())
 
     @app.post("/import")
-    async def import_file(
+    def import_file(
         source: UploadFile = File(...),
         visual_reference: UploadFile | None = File(None),
         fetch_assets: bool = Form(False),
     ):
-        imports_dir = service.config.workspace / "imports"
-        imports_dir.mkdir(parents=True, exist_ok=True)
+        filename = Path(source.filename or "upload.xml").name
         try:
+            imports_dir = service.config.workspace / "imports"
+            imports_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=imports_dir) as incoming:
                 upload_dir = Path(incoming)
-                source_path = upload_dir / Path(source.filename or "upload.xml").name
+                source_path = upload_dir / filename
                 with source_path.open("wb") as output:
                     shutil.copyfileobj(source.file, output)
                 visual_path = None
@@ -224,13 +231,18 @@ def create_app(
                     visual_path = reference_dir / Path(visual_reference.filename).name
                     with visual_path.open("wb") as output:
                         shutil.copyfileobj(visual_reference.file, output)
-                publication = service.import_publication(
-                    source_path,
-                    visual_reference=visual_path,
-                    fetch_assets=fetch_assets,
-                )
+                if desktop_enabled and source_path.suffix.lower() == ".pdf":
+                    publication = create_project(
+                        service, title="", brief="", kind="paper", sources=(source_path,)
+                    )
+                else:
+                    publication = service.import_publication(
+                        source_path,
+                        visual_reference=visual_path,
+                        fetch_assets=fetch_assets,
+                    )
         except Exception as exc:
-            return _studio_redirect(error=str(exc))
+            return _studio_redirect(error=str(exc), import_file_name=filename)
         return RedirectResponse(f"/?publication_id={publication.id}", status_code=303)
 
     @app.post("/publications/{publication_id}/sections/{section_id}/prepare")

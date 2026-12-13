@@ -1,6 +1,6 @@
 {% extends "studio_shell.html" %}
 {% from "job_cards.html" import job_card with context %}
-{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue'}[view] %}
+{% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library'}[view] %}
 {% block workspace %}
   <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
   <div class="desktop-content">
@@ -20,7 +20,7 @@
         </section>
         <section class="setup-card">
           <h2>OpenAI drafts</h2>
-          <p>Save a key to draft collection summaries from your readings and listening brief.</p>
+          <p>Save a key to draft summaries from your sources and listening brief.</p>
           <label>OpenAI API key
             <input name="openai_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.openai else 'Paste your key' }}">
           </label>
@@ -56,7 +56,7 @@
           <h2>Book details</h2>
           <div class="field-grid">
             <label>Book title
-              <input name="title" maxlength="250" value="{{ title|default('') }}" placeholder="Optional for JATS or EPUB">
+              <input name="title" maxlength="250" value="{{ title|default('') }}" placeholder="Optional for technical papers and EPUB books">
             </label>
             <label>Author or editor <input name="author" maxlength="250" value="{{ author|default('') }}"></label>
           </div>
@@ -64,19 +64,53 @@
             <textarea name="brief" rows="4" maxlength="10000" placeholder="Describe what you want the listener to take away.">{{ brief|default('') }}</textarea>
           </label>
         </section>
-        <details class="setup-card option-card"{% if cloud_draft %} open{% endif %}>
-          <summary>Optional OpenAI collection draft</summary>
-          <p>Send your reading text and listening brief to OpenAI to draft one chapter per reading.</p>
-          <label class="check"><input type="checkbox" name="cloud_draft" value="true"{% if cloud_draft %} checked{% endif %}> Generate original summaries with OpenAI</label>
-          <label>Draft run limit (USD)
-            <input inputmode="decimal" type="number" name="max_draft_cost" min="0" step="0.000001" value="{{ max_draft_cost|default(0) }}">
+        <section class="setup-card">
+          <h2>Narration editions</h2>
+          <label>What should the audiobook read?
+            <select name="edition" data-edition-choice>
+              <option value="original"{% if not edition or edition == 'original' %} selected{% endif %}>Original text</option>
+              <option value="summary"{% if edition == 'summary' %} selected{% endif %}>OpenAI summary</option>
+              <option value="both"{% if edition == 'both' %} selected{% endif %}>Both original text and OpenAI summary</option>
+            </select>
           </label>
-        </details>
+          <p class="hint">Both creates two books with separate manuscripts and audio exports.</p>
+          <div data-draft-options>
+            <p>The summary sends the extracted prose and your listening brief to OpenAI.</p>
+            <label>Draft run limit (USD)
+              <input inputmode="decimal" type="number" name="max_draft_cost" min="0" step="0.000001" value="{{ max_draft_cost|default(0) }}">
+            </label>
+          </div>
+        </section>
         <div class="workflow-actions">
           <button class="button primary">Create book</button>
           <span class="hint">Opens the manuscript for review.</span>
         </div>
       </form>
+    {% elif view == 'remove' %}
+      <section class="setup-card">
+        <h2>{{ book.metadata.title }}</h2>
+        <p>Move this book to Recently removed. You can restore it with its sources, manuscript, and audio.</p>
+        <div class="workflow-actions">
+          <form method="post" action="/desktop/books/{{ book.id }}/remove">
+            <button class="button danger">Remove from Library</button>
+          </form>
+          <a class="button secondary" href="/?publication_id={{ book.id }}">Cancel</a>
+        </div>
+      </section>
+    {% elif view == 'removed' %}
+      {% if removed %}<p class="form-status" role="status">Book removed from Library.</p>{% endif %}
+      <div class="library-list">
+        {% for book in books %}
+          <article class="setup-card library-entry">
+            <h2>{{ book.title }}</h2>
+            <form method="post" action="/desktop/books/{{ book.id }}/restore">
+              <button class="button secondary" aria-label="Restore {{ book.title }}">Restore</button>
+            </form>
+          </article>
+        {% else %}
+          <p class="hint">No removed books.</p>
+        {% endfor %}
+      </div>
     {% else %}
       <section class="queue-group">
         <h2>In progress</h2>

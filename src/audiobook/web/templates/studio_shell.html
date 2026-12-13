@@ -40,10 +40,10 @@
       </div>
 
       <div class="import-zone" id="drop-zone" tabindex="0" role="button" aria-label="Import publication">
-        <span>＋</span><strong>Import publication</strong><small>Drop JATS XML or EPUB</small>
+        <span>＋</span><strong>Import publication</strong><small>Drop JATS XML, EPUB{% if desktop_enabled %}, or PDF{% endif %}</small>
       </div>
       <form id="import-form" action="/import" method="post" enctype="multipart/form-data" hidden>
-        <input id="source-input" type="file" name="source" accept=".xml,.jats,.epub" required>
+        <input id="source-input" type="file" name="source" accept=".xml,.jats,.epub{% if desktop_enabled %},.pdf{% endif %}" required>
         <input id="visual-input" type="file" name="visual_reference" accept=".pdf">
         <input type="checkbox" name="fetch_assets" value="true" checked>
       </form>
