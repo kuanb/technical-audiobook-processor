@@ -55,16 +55,25 @@ h3 { font-size: 1.05rem; margin-bottom: 6px; }
 .keys p + p { margin-top: 10px; }
 .notice { font-size: .9rem; }
 .walkthrough { border-top: 1px solid #dce3f0; }
-.walkthrough-step + .walkthrough-step { margin-top: 34px; }
-.walkthrough-step > p { max-width: 76ch; }
-.walkthrough-step > p + p { margin-top: 8px; }
-.walkthrough-step figure { margin: 18px 0 0; }
-.walkthrough-step figure a, .walkthrough-step img { display: block; border-radius: 12px; }
+.walkthrough > p { max-width: 66ch; }
+.walkthrough-steps { display: grid; gap: 16px; margin-top: 24px; }
+.walkthrough-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+  align-items: center;
+  gap: clamp(16px, 3vw, 28px);
+  padding: clamp(12px, 2.2vw, 22px);
+  background: white;
+  border: 1px solid #dce3f0;
+  border-radius: 14px;
+}
+.walkthrough-step h3 { font-size: 1.16rem; }
+.walkthrough-step a, .walkthrough-step img { display: block; border-radius: 8px; }
+.walkthrough-step a { cursor: zoom-in; }
 .walkthrough-step img { width: 100%; height: auto; }
-.walkthrough-step figcaption { margin-top: 8px; font-size: .9rem; color: #43546a; }
 footer.wrap { padding-top: 14px; padding-bottom: 32px; display: flex; flex-wrap: wrap; gap: 18px; font-size: .9rem; }
 @media (max-width: 720px) {
-  .intro, .cards, .setup, .workflow-layout { grid-template-columns: 1fr; gap: 17px; }
+  .intro, .cards, .setup, .workflow-layout, .walkthrough-step { grid-template-columns: minmax(0, 1fr); gap: 17px; }
   .intro { padding: 38px 0 44px; }
   .library { max-width: 400px; }
   .workflow-diagram { max-width: 444px; }
