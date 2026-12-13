@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from audiobook.config import AppConfig
+from audiobook.domain.chapters import reorder_sections
 from audiobook.domain.models import (
     Diagnostic,
     FigureBlock,
@@ -28,6 +29,11 @@ from audiobook.editorial import assemble_manuscript
 from audiobook.editorial.manuscript import preserve_manuscript_edits
 from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
+from audiobook.orchestration.pdf_manuscript import (
+    narration_after_cleanup,
+    pdf_cleanup,
+    pdf_sources,
+)
 from audiobook.orchestration.speech import (
     SectionBusy,
     SectionSpeechPlan,
@@ -181,7 +187,15 @@ class ApplicationService:
                 "title": clean_source_title(publication.metadata.title) or "Untitled publication"
             }
         )
+        sections = reorder_sections(sections, self.store.chapter_order(publication_id))
         return publication.model_copy(update={"metadata": metadata, "sections": sections})
+
+    def move_chapter(
+        self, publication_id: str, chapter_id: str, neighbor_id: str, step: int
+    ) -> None:
+        publication = self.store.load_publication(publication_id)
+        chapters = tuple(section.id for section in publication.sections if section.level == 1)
+        self.store.move_chapter(publication.id, chapters, chapter_id, neighbor_id, step)
 
     def rename_chapter(self, publication_id: str, section_id: str, title: str) -> None:
         section = self.load_publication(publication_id).section(section_id)
@@ -195,7 +209,25 @@ class ApplicationService:
             self.publication_directory(publication_id) / "sections" / section_id / "manuscript.json"
         )
 
+    def pdf_cleanup(self, publication_id: str, section_id: str) -> dict[str, tuple[str, str]]:
+        sources = pdf_sources(self.config.workspace, publication_id)
+        if section_id not in sources:
+            return {}
+        ir_path = self.publication_directory(publication_id) / "publication.json"
+        return pdf_cleanup(ir_path, tuple(sorted(sources))).get(section_id, {})
+
+    def _checked_manuscript(self, manuscript: NarrationManuscript) -> NarrationManuscript:
+        return narration_after_cleanup(
+            manuscript, self.pdf_cleanup(manuscript.publication_id, manuscript.section_id)
+        )
+
     def load_manuscript(self, publication_id: str, section_id: str) -> NarrationManuscript | None:
+        manuscript = self._load_stored_manuscript(publication_id, section_id)
+        return self._checked_manuscript(manuscript) if manuscript is not None else None
+
+    def _load_stored_manuscript(
+        self, publication_id: str, section_id: str
+    ) -> NarrationManuscript | None:
         path = self.manuscript_path(publication_id, section_id)
         if not path.is_file():
             return None
@@ -208,7 +240,7 @@ class ApplicationService:
         manuscript.updated_at = datetime.now(UTC)
         path = self.manuscript_path(manuscript.publication_id, manuscript.section_id)
         _write_atomic(path, manuscript.model_dump_json(indent=2))
-        _write_atomic(path.with_suffix(".txt"), manuscript.text + "\n")
+        _write_atomic(path.with_suffix(".txt"), self._checked_manuscript(manuscript).text + "\n")
 
     def _check_budget(self, amount: float) -> None:
         if amount > self.config.providers.max_external_cost_usd:
@@ -244,7 +276,7 @@ class ApplicationService:
             with _file_lock(
                 self.manuscript_path(publication.id, manuscript.section_id).with_suffix(".lock")
             ):
-                saved = self.load_manuscript(publication.id, manuscript.section_id)
+                saved = self._load_stored_manuscript(publication.id, manuscript.section_id)
                 if saved is not None:
                     preserve_manuscript_edits(manuscript, saved)
                 self.save_manuscript(manuscript)
@@ -258,7 +290,7 @@ class ApplicationService:
                 output_path=str(self.manuscript_path(publication_id, section_id)),
             )
             self.store.add_activity(publication_id, "success", f"Prepared {manuscript.title}")
-            return manuscript, job_id
+            return self._checked_manuscript(manuscript), job_id
         except Exception as exc:
             self.store.fail_job(job_id, exc, "Manuscript preparation failed")
             self.store.add_activity(publication_id, "error", f"Editorial failed: {exc}")
@@ -270,14 +302,18 @@ class ApplicationService:
         publication = self.load_publication(publication_id)
         section_id = publication.section(section_id).id
         with _file_lock(self.manuscript_path(publication.id, section_id).with_suffix(".lock")):
-            manuscript = self.load_manuscript(publication.id, section_id)
+            manuscript = self._load_stored_manuscript(publication.id, section_id)
             if manuscript is None:
                 raise KeyError("Manuscript has not been prepared")
             entry = next((item for item in manuscript.entries if item.id == entry_id), None)
             if entry is None:
                 raise KeyError(f"Unknown manuscript entry: {entry_id}")
-            if text.strip() == entry.text:
-                return manuscript
+            checked = self._checked_manuscript(manuscript)
+            current = next((item for item in checked.entries if item.id == entry_id), None)
+            if current is None:
+                raise KeyError(f"Unknown manuscript entry: {entry_id}")
+            if text.strip() == current.text:
+                return checked
             entry.text = text.strip()
             entry.edited = True
             if entry.replacement_id:
@@ -291,7 +327,7 @@ class ApplicationService:
                     replacement.author = "local user"
             self.save_manuscript(manuscript)
         self.store.add_activity(publication_id, "info", f"Saved narration edit for {entry_id}")
-        return manuscript
+        return self._checked_manuscript(manuscript)
 
     def plan_synthesis(self, publication_id: str, section_id: str) -> SectionSpeechPlan:
         section = self.load_publication(publication_id).section(section_id)

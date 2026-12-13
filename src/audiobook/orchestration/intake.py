@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from audiobook.domain.models import ParagraphBlock, Publication
 from audiobook.domain.titles import pdf_reading_title
+from audiobook.editorial.pdf_cleanup import clean_pdf_pages
 from audiobook.ingestion import ingest
 from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
 from audiobook.orchestration.library import narrated_sections
@@ -147,15 +148,19 @@ def _summaries(
     budget: SpeechBudget,
     run_limit: float,
 ) -> tuple[Reading, ...]:
-    requests = [
-        DraftRequest(
-            request_id=uuid4().hex,
-            brief=brief,
-            source_label=f"{reading.title} by {reading.author}",
-            source_text="\n\n".join(p for part in reading.parts for p in part.paragraphs),
+    requests = []
+    for reading in readings:
+        pages = tuple(part.paragraphs for part in reading.parts)
+        if reading.evidence_file and Path(reading.evidence_file).suffix.lower() == ".pdf":
+            pages = clean_pdf_pages(pages)
+        requests.append(
+            DraftRequest(
+                request_id=uuid4().hex,
+                brief=brief,
+                source_label=f"{reading.title} by {reading.author}",
+                source_text="\n\n".join(text for page in pages for text in page if text),
+            )
         )
-        for reading in readings
-    ]
     estimates = {item.request_id: provider.estimate_cost(item).amount for item in requests}
     required = _expense_limit(estimates)
     if required > run_limit:

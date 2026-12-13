@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from audiobook.domain.chapters import ordered_chapter_ids
 from audiobook.domain.models import Publication
 from audiobook.orchestration.diagnostics import failure_details
 
@@ -82,6 +83,10 @@ class StateStore:
                     section_id TEXT NOT NULL,
                     title TEXT NOT NULL,
                     PRIMARY KEY (publication_id, section_id)
+                );
+                CREATE TABLE IF NOT EXISTS chapter_orders (
+                    publication_id TEXT PRIMARY KEY REFERENCES publications(id),
+                    chapter_ids_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS speech_spending (
                     batch_id TEXT NOT NULL,
@@ -219,6 +224,46 @@ class StateStore:
             )
             if result.rowcount != 1:
                 raise KeyError(publication_id)
+
+    def chapter_order(self, publication_id: str) -> tuple[str, ...]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT chapter_ids_json FROM chapter_orders WHERE publication_id = ?",
+                (publication_id,),
+            ).fetchone()
+        return tuple(json.loads(row["chapter_ids_json"])) if row else ()
+
+    def move_chapter(
+        self,
+        publication_id: str,
+        original_order: tuple[str, ...],
+        chapter_id: str,
+        neighbor_id: str,
+        step: int,
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT chapter_orders.chapter_ids_json FROM publications
+                   LEFT JOIN chapter_orders ON publication_id = publications.id
+                   WHERE publications.id = ? AND removed_at IS NULL""",
+                (publication_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(publication_id)
+            saved = tuple(json.loads(row["chapter_ids_json"])) if row["chapter_ids_json"] else ()
+            order = list(ordered_chapter_ids(original_order, saved))
+            if chapter_id not in order or neighbor_id not in order:
+                raise ValueError("Choose a chapter in this book.")
+            current, neighbor = order.index(chapter_id), order.index(neighbor_id)
+            if step not in (-1, 1) or neighbor != current + step:
+                raise ValueError("The chapter order changed. Check the order and try again.")
+            order[current], order[neighbor] = order[neighbor], order[current]
+            connection.execute(
+                """INSERT INTO chapter_orders (publication_id, chapter_ids_json) VALUES (?, ?)
+                   ON CONFLICT(publication_id) DO UPDATE SET chapter_ids_json = excluded.chapter_ids_json""",
+                (publication_id, json.dumps(order)),
+            )
 
     def create_job(
         self,

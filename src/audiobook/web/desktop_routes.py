@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Reque
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from audiobook import __version__
 from audiobook.domain.models import Publication, Section
 from audiobook.domain.titles import clean_source_title
 from audiobook.orchestration.book import book_audio_path
@@ -30,6 +31,7 @@ from audiobook.orchestration.library import (
     narrated_sections,
     render_book,
 )
+from audiobook.orchestration.pdf_manuscript import pdf_sources
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
 from audiobook.packaging.m4b import audiobook_filename
@@ -87,11 +89,17 @@ def book_workflow(
     ready = service.manuscript_path(publication.id, chapter.id).is_file() if chapter else book_ready
     workflow = {
         "chapter_count": len(sections),
+        "can_reorder_chapters": sum(item.level == 1 for item in publication.sections) > 1,
         "prepared_count": prepared_count,
         "book_ready": book_ready,
         "render_ready": ready,
     }
     if step == "review":
+        if section:
+            source = pdf_sources(service.config.workspace, publication.id).get(section.id)
+            if source:
+                workflow["pdf_cleanup_count"] = len(service.pdf_cleanup(publication.id, section.id))
+                workflow["pdf_source_ready"] = source.is_file()
         return workflow
 
     book_job = next(
@@ -211,6 +219,7 @@ def desktop_routes(
             preferences=settings.preferences(),
             spent=service.speech_budget.summary()["total_micros"] / MICROS_PER_USD,
             workspace=service.config.workspace,
+            app_version=__version__,
         )
 
     @router.post("/settings")
@@ -295,6 +304,54 @@ def desktop_routes(
         return page(
             request, "removed", books=service.store.list_removed_publications(), removed=removed
         )
+
+    @router.get("/books/{publication_id}/sections/{section_id}/source-pdf")
+    def source_pdf(publication_id: str, section_id: str):
+        try:
+            section = service.load_publication(publication_id).section(section_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Chapter not found") from exc
+        source = pdf_sources(service.config.workspace, publication_id).get(section.id)
+        if source is None or not source.is_file():
+            raise HTTPException(404, "The retained source PDF is unavailable")
+        return FileResponse(
+            source,
+            media_type="application/pdf",
+            filename=source.name,
+            content_disposition_type="inline",
+        )
+
+    @router.get("/books/{publication_id}/chapter-order")
+    def chapter_order(request: Request, publication_id: str, saved: bool = False, error: str = ""):
+        publication = publication_for(publication_id)
+        chapters = [section for section in publication.sections if section.level == 1]
+        return page(
+            request,
+            "chapter_order",
+            publication=publication,
+            chapters=chapters,
+            saved=saved,
+            error=error,
+        )
+
+    @router.post("/books/{publication_id}/chapter-order/{chapter_id}")
+    def move_chapter(
+        publication_id: str,
+        chapter_id: str,
+        neighbor_id: str = Form(...),
+        direction: Literal["up", "down"] = Form(...),
+    ):
+        publication = publication_for(publication_id)
+        path = f"/desktop/books/{publication.id}/chapter-order"
+        try:
+            service.move_chapter(
+                publication.id, chapter_id, neighbor_id, -1 if direction == "up" else 1
+            )
+        except ValueError as exc:
+            return redirect(path, error=str(exc))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Book not found") from exc
+        return redirect(path, saved="true")
 
     @router.post("/books/{publication_id}/sections/{section_id}/title")
     def rename_chapter(publication_id: str, section_id: str, title: str = Form(...)):
