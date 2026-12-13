@@ -2,6 +2,14 @@ const dropZone = document.querySelector("#drop-zone");
 const sourceInput = document.querySelector("#source-input");
 const importForm = document.querySelector("#import-form");
 
+for (const form of document.querySelectorAll("form[data-busy]")) {
+  form.addEventListener("submit", () => {
+    const button = form.querySelector("button");
+    button.textContent = form.dataset.busy;
+    button.disabled = true;
+  });
+}
+
 function openImporter() {
   sourceInput?.click();
 }
@@ -61,7 +69,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-const studioPlayers = [...document.querySelectorAll(".player-card")].map((card) => ({
+const studioPlayers = [...document.querySelectorAll("[data-audio-player]")].map((card) => ({
   audio: card.querySelector("audio"),
   speedSelect: card.querySelector("[data-playback-speed]"),
 }));

@@ -1,0 +1,10 @@
+{% macro playback_speed(recording) -%}
+  <label class="playback-speed">
+    <span>Speed</span>
+    <select data-playback-speed aria-label="{{ recording }} playback speed">
+      {% for speed in [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] %}
+        <option value="{{ speed }}"{% if speed == 1 %} selected{% endif %}>{{ speed }}×</option>
+      {% endfor %}
+    </select>
+  </label>
+{%- endmacro %}

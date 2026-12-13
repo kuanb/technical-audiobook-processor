@@ -69,6 +69,24 @@ class EditorialResult(ContractModel):
     usage: ProviderUsage
 
 
+class DraftRequest(ContractModel):
+    request_id: str
+    brief: str
+    source_label: str
+    source_text: str
+
+
+class DraftResult(ContractModel):
+    paragraphs: tuple[str, ...]
+    usage: ProviderUsage
+
+
+class DraftProvider(Protocol):
+    def estimate_cost(self, request: DraftRequest) -> CostEstimate: ...
+
+    def draft(self, request: DraftRequest) -> DraftResult: ...
+
+
 class SpeechRequest(ContractModel):
     request_id: str
     text: str

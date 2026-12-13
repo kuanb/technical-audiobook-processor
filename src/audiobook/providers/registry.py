@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from audiobook.providers.contracts import EditorialProvider, SpeechProvider, SpeechVerifier
 from audiobook.providers.google_tts import GoogleCloudSpeechProvider
@@ -21,6 +21,7 @@ class ProviderConfig:
     verifier: str = "mock"
     allow_paid_providers: bool = False
     max_external_cost_usd: float = 0.0
+    google_api_key: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.max_external_cost_usd) or self.max_external_cost_usd < 0:
@@ -40,7 +41,7 @@ class ProviderRegistry:
         speech_factories = {
             "mock": MockSpeechProvider,
             "macos": MacOSSaySpeechProvider,
-            "google": GoogleCloudSpeechProvider,
+            "google": lambda: GoogleCloudSpeechProvider(config.google_api_key),
         }
         verifier_factories = {"mock": MockSpeechVerifier}
         try:

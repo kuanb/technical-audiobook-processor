@@ -1,0 +1,119 @@
+{% from "player_controls.html" import playback_speed %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audiobook Studio</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  <script src="{{ url_for('static', path='/app.js') }}" defer></script>
+</head>
+<body class="desktop-page">
+  <header class="desktop-bar"><a href="/"><strong>Audiobook Studio</strong></a>
+    <nav aria-label="Studio"><a href="/">Library</a><a href="/desktop/new">New book</a><a href="/desktop/settings">Settings</a></nav>
+  </header>
+  <main class="desktop-content">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if view == 'settings' %}
+      <h1>Settings</h1>
+      <p>Keys are stored in your Mac Keychain. The built-in Mac voice is available without an API account.</p>
+      {% if saved %}<p class="form-status" role="status">Settings saved.</p>{% endif %}
+      <form class="setup-form" action="/desktop/settings" method="post">
+        <section class="setup-card mint">
+          <h2>Google Cloud narration</h2>
+          <p>Use a restricted API key from a billing-enabled project with Text-to-Speech enabled.</p>
+          <label>Google Cloud API key
+            <input name="google_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.google else 'Paste your key' }}">
+          </label>
+          {% if keys.google %}<label class="check"><input type="checkbox" name="clear_google" value="true"> Remove the saved Google key</label>{% endif %}
+        </section>
+        <section class="setup-card peach">
+          <h2>OpenAI drafts</h2>
+          <p>Use an OpenAI API key to summarize source files from a listening brief.</p>
+          <label>OpenAI API key
+            <input name="openai_key" type="password" autocomplete="new-password" placeholder="{{ 'Saved in Keychain' if keys.openai else 'Paste your key' }}">
+          </label>
+          {% if keys.openai %}<label class="check"><input type="checkbox" name="clear_openai" value="true"> Remove the saved OpenAI key</label>{% endif %}
+        </section>
+        <section class="setup-card">
+          <h2>Workspace spending</h2>
+          <p>Recorded usage is USD {{ '%.4f'|format(spent) }}. Each cloud run also requires its own limit.</p>
+          <label>Cumulative workspace limit (USD)
+            <input inputmode="decimal" name="workspace_budget_usd" type="number" min="0" step="0.000001" value="{{ preferences.workspace_budget_usd }}" required>
+          </label>
+        </section>
+        <button class="button primary">Save settings</button>
+      </form>
+      <p class="workspace-path">Library folder <code>{{ workspace }}</code></p>
+    {% elif view == 'new' %}
+      <h1>New book</h1>
+      <p>Start with a listening brief and your source files.</p>
+      <form class="setup-form" action="/desktop/new" method="post" enctype="multipart/form-data" data-busy="Creating book…">
+        <section class="setup-card">
+          <label>Book type
+            <select name="kind">
+              <option value="collection"{% if kind|default('collection') == 'collection' %} selected{% endif %}>Collection of readings</option>
+              <option value="paper"{% if kind == 'paper' %} selected{% endif %}>Technical paper</option>
+              <option value="book"{% if kind == 'book' %} selected{% endif %}>DRM-free book</option>
+            </select>
+          </label>
+          <label>Book title
+            <input name="title" maxlength="250" value="{{ title|default('') }}" placeholder="Leave blank to use the title of a JATS or EPUB file">
+          </label>
+          <label>Author or editor <input name="author" maxlength="250" value="{{ author|default('') }}"></label>
+          <label>Listening brief
+            <textarea name="brief" rows="4" maxlength="10000" placeholder="Summarize each reading and keep the authors’ arguments separate.">{{ brief|default('') }}</textarea>
+          </label>
+          <label>Source files
+            <input type="file" name="sources" accept=".xml,.jats,.epub,.pdf,.txt,.md" multiple required>
+          </label>
+          <p class="hint">For papers, prefer JATS XML with an optional PDF. The app also accepts text PDFs, plain text, Markdown, and DRM-free EPUBs.</p>
+        </section>
+        <section class="setup-card peach">
+          <h2>Draft a collection with OpenAI</h2>
+          <p>Send the brief and the text you selected to OpenAI. Each reading becomes a separate draft chapter for review.</p>
+          <label class="check"><input type="checkbox" name="cloud_draft" value="true"{% if cloud_draft %} checked{% endif %}> Generate original summaries with OpenAI</label>
+          <label>Draft run limit (USD)
+            <input inputmode="decimal" type="number" name="max_draft_cost" min="0" step="0.000001" value="{{ max_draft_cost|default(0) }}">
+          </label>
+        </section>
+        <button class="button primary">Create book</button>
+      </form>
+    {% else %}
+      <a class="text-button" href="/?publication_id={{ publication.id }}">← Back to manuscript</a>
+      <h1>{{ publication.metadata.title }}</h1>
+      <p>{{ ready }} of {{ sections|length }} chapters prepared</p>
+      {% if queued %}<p class="form-status" role="status">Render queued. <a href="/?publication_id={{ publication.id }}">Follow progress in the studio</a>, then reload this page for the export.</p>{% endif %}
+      {% if sections and ready < sections|length %}
+        <form action="/desktop/books/{{ publication.id }}/prepare" method="post" data-busy="Preparing chapters…"><button class="button primary">Prepare all chapters</button></form>
+      {% elif ready %}
+        <form action="/desktop/books/{{ publication.id }}/render" method="post" class="setup-card setup-form">
+          <h2>Render audiobook</h2>
+          <label>Voice <select name="voice"><option value="local">Mac voice · Free</option>
+            {% if estimate is not none %}<option value="cloud">Google Chirp 3 HD · estimated USD {{ '%.5f'|format(estimate) }}</option>{% endif %}
+          </select></label>
+          <label>Cloud run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="0"></label>
+          <label class="check"><input type="checkbox" name="approve" value="true"> Send reviewed narration to Google Cloud if Chirp is selected</label>
+          <button class="button primary">Render audiobook</button>
+        </form>
+      {% endif %}
+      <section class="book-exports">
+        <h2>Exports</h2>
+        {% for export in exports %}
+          {% set base = '/desktop/books/' ~ publication.id ~ '/' ~ export.id %}
+          <article class="setup-card mint" data-audio-player>
+            <h3>{{ export.title }}</h3>
+            <p>{{ export.chapter_count }} chapters · {{ '%d:%02d'|format(export.seconds // 60, export.seconds % 60) }}</p>
+            <audio controls preload="metadata" src="{{ base }}/audiobook.m4b"></audio>
+            <div class="player-actions">
+              {{ playback_speed(export.title) }}
+              <a class="button secondary" href="{{ base }}/audiobook.m4b?download=true">Download M4B</a>
+              <a class="button secondary" href="{{ base }}/reference-guide.html">Chapter guide</a>
+            </div>
+          </article>
+        {% else %}<p>Rendered books appear here.</p>{% endfor %}
+      </section>
+    {% endif %}
+  </main>
+</body>
+</html>
