@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 444 388" role="img" aria-labelledby="title description">
+  <title id="title">From source files to an audiobook</title>
+  <desc id="description">Add source files, review the narration manuscript, generate speech, then listen or export.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #172433; }
+    .heading { font-size: 23px; font-weight: 700; }
+    .detail { font-size: 18px; fill: #36485b; }
+    .lines { fill: none; stroke: #2452c4; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <g class="lines" aria-hidden="true">
+    <path d="M222 82v20m-5-5 5 5 5-5 M222 183v20m-5-5 5 5 5-5 M222 284v20m-5-5 5 5 5-5"/>
+  </g>
+  <g transform="translate(20 8)">
+    <rect width="404" height="69" rx="11" fill="#d9f7ed"/>
+    <g class="lines" transform="translate(22 22)" aria-hidden="true">
+      <path d="M3 1h12l7 7v18H3z M15 1v7h7 M7 13h11 M7 18h11"/>
+    </g>
+    <text class="heading" x="69" y="29">Add source files</text>
+    <text class="detail" x="69" y="54">Readings, a paper, or an EPUB</text>
+  </g>
+  <g transform="translate(20 109)">
+    <rect width="404" height="69" rx="11" fill="#ffe5d8"/>
+    <g class="lines" transform="translate(22 22)" aria-hidden="true">
+      <path d="M14 2H3v24h20V15 M13 15l11-11-3-3-11 11-1 4z M7 21h12"/>
+    </g>
+    <text class="heading" x="69" y="29">Review the manuscript</text>
+    <text class="detail" x="69" y="54">Edit the draft and check visuals</text>
+  </g>
+  <g transform="translate(20 210)">
+    <rect width="404" height="69" rx="11" fill="#fff3c9"/>
+    <g class="lines" transform="translate(22 22)" aria-hidden="true">
+      <path d="M2 12v4 M7 8v12 M12 2v24 M17 8v12 M22 12v4"/>
+    </g>
+    <text class="heading" x="69" y="29">Generate speech</text>
+    <text class="detail" x="69" y="54">Mac voice or Google Chirp 3 HD</text>
+  </g>
+  <g transform="translate(20 311)">
+    <rect width="404" height="69" rx="11" fill="#e7edff"/>
+    <g class="lines" transform="translate(22 22)" aria-hidden="true">
+      <path d="M12 2v14m-5-5 5 5 5-5 M2 17v8h20v-8"/>
+    </g>
+    <text class="heading" x="69" y="29">Listen or export</text>
+    <text class="detail" x="69" y="54">MP3, chaptered M4B, and guides</text>
+  </g>
+</svg>

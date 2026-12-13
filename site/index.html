@@ -14,7 +14,7 @@
     <div class="wrap">
       <nav aria-label="Site">
         <a class="brand" href="./"><img src="studio-mark.png" width="26" height="26" alt=""> Audiobook Studio</a>
-        <div><a href="#workflow">How it works</a><a href="#examples">Examples</a><a href="#setup">Setup</a><a href="https://github.com/kuanb/technical-audiobook-processor">GitHub</a></div>
+        <div><a href="#workflow">How it works</a><a href="#examples">Examples</a><a href="#setup">Setup</a><a href="#how-to-use">How to use</a><a href="https://github.com/kuanb/technical-audiobook-processor">GitHub</a></div>
       </nav>
       <div class="intro">
         <div>
@@ -37,19 +37,22 @@
   <main class="wrap">
     <section id="workflow">
       <h2>How it works</h2>
-      <div class="cards">
-        <article class="card mint">
-          <h3>Add your readings</h3>
-          <p>Import a DRM-free EPUB, publisher XML, a text PDF, Markdown, or plain text. Write a listening brief to guide collection summaries.</p>
-        </article>
-        <article class="card peach">
-          <h3>Review the manuscript</h3>
-          <p>Edit what will be spoken. Publisher XML preserves structured figures and tables, and an optional companion PDF can be kept with the source.</p>
-        </article>
-        <article class="card yellow">
-          <h3>Render and listen</h3>
-          <p>Use the built-in Mac voice or Google Chirp 3 HD. Adjust playback speed in the studio and export a chaptered M4B for your player.</p>
-        </article>
+      <div class="workflow-layout">
+        <img class="workflow-diagram" src="images/workflow.svg" width="444" height="388" alt="Workflow from source files through manuscript review and speech generation to MP3, chaptered M4B, and visual guides.">
+        <div class="workflow-notes">
+          <div>
+            <h3>Keep the source and draft together</h3>
+            <p>Audiobook Studio keeps your sources in the local library and creates a separate, editable narration manuscript. Publisher XML brings figures and tables into the studio alongside the text.</p>
+          </div>
+          <div>
+            <h3>Choose where the text goes</h3>
+            <p>The Mac voice renders on your computer. OpenAI collection summaries and Google Chirp 3 HD narration are optional cloud steps you choose when you run them.</p>
+          </div>
+          <div>
+            <h3>Keep the visuals handy</h3>
+            <p>Open the visual guide while listening, or export a chaptered M4B for your audiobook player.</p>
+          </div>
+        </div>
       </div>
     </section>
     <section id="examples">
@@ -86,6 +89,27 @@
         <p><strong>OpenAI</strong> drafts original summaries from the source files and brief you provide. <a href="https://platform.openai.com/api-keys">Manage OpenAI API keys</a></p>
         <p>Keys stay in Mac Keychain. Cloud requests require a separate run limit and send the selected text to the chosen provider.</p>
       </div>
+    </section>
+    <section id="how-to-use" class="walkthrough">
+      <h2>How to use Audiobook Studio</h2>
+      <article class="walkthrough-step">
+        <h3>Create a book from your sources</h3>
+        <p>Open <strong>New book</strong>, choose the book type, and add your source files. For a technical paper with figures and tables, choose <strong>Technical paper</strong> and add the publisher’s JATS XML with an optional companion PDF.</p>
+        <p>For a collection, write a listening brief and enable <strong>Generate original summaries with OpenAI</strong> if you want one draft chapter per reading. Then click <strong>Create book</strong>.</p>
+        <figure>
+          <a href="images/new-book.webp"><img src="images/new-book.webp" width="1800" height="1390" loading="lazy" decoding="async" alt="Enlarge the New Book screen showing the book type, listening brief, selected PDF, and optional OpenAI draft controls."></a>
+          <figcaption>The New Book form with a PDF selected for a collection draft.</figcaption>
+        </figure>
+      </article>
+      <article class="walkthrough-step">
+        <h3>Review, render, and listen</h3>
+        <p>Open the book in your <strong>Library</strong> and review the narration manuscript. Choose <strong>Generate audio</strong> for one section or <strong>Book &amp; exports</strong> to render the whole book. With a Google key saved, the voice chooser selects Chirp 3 HD. Review the estimate and approve the run to use it.</p>
+        <p>Use the voice label to find the recording you want. Adjust playback speed, open its visual guide, or download the chaptered M4B from <strong>Book &amp; exports</strong>.</p>
+        <figure>
+          <a href="images/studio-playback.webp"><img src="images/studio-playback.webp" width="1800" height="1232" loading="lazy" decoding="async" alt="Enlarge the Studio showing Mac and Google Chirp recordings, playback speed controls, visual guide links, and the editable manuscript."></a>
+          <figcaption>The Studio with Mac and Google Chirp recordings for the same section.</figcaption>
+        </figure>
+      </article>
     </section>
   </main>
   <footer class="wrap">
