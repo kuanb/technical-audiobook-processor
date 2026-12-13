@@ -40,6 +40,8 @@ main section { padding: 38px 0; }
 h2 { font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -.02em; margin-bottom: 14px; }
 h3 { font-size: 1.05rem; margin-bottom: 6px; }
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.examples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.examples p + p { margin-top: 10px; }
 .card, .keys { padding: 17px 19px; border-radius: 11px; }
 .mint { background: var(--mint); }
 .peach { background: var(--peach); }
