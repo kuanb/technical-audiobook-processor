@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import shutil
 import wave
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -79,7 +81,7 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
         "/desktop/new",
         data={
             "kind": "collection",
-            "title": "Test collection",
+            "title": "Éast / West: Research?",
             "brief": "Keep the prose together.",
         },
         files=[
@@ -87,7 +89,7 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
             ("sources", ("Second.txt", b"Second chapter prose.", "text/plain")),
         ],
     )
-    assert response.status_code == 200 and "Test collection" in response.text
+    assert response.status_code == 200 and "Éast / West: Research?" in response.text
     publication_id = service.list_publications()[0]["id"]
     publication = service.load_publication(publication_id)
     assert [section.title for section in publication.sections] == ["First", "Second"]
@@ -100,14 +102,34 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop):
     assert response.status_code == 200
     job = next(job for job in service.store.list_jobs() if job["stage"] == "book")
     assert job["status"] == "completed", job["error"]
-    export = Path(job["output_path"]).parent.name
-    manifest = client.get(f"{base}/{export}/chapters.json").json()
+    audio_path = Path(job["output_path"])
+    export = f"{base}/{audio_path.parent.name}"
+    manifest = client.get(f"{export}/chapters.json").json()
+    filename = "Éast West Research.m4b"
+    assert audio_path.name == manifest["audio_file"] == filename
     assert [chapter["section_id"] for chapter in manifest["chapters"]] == [
         "reading-01",
         "reading-02",
     ]
-    audio = client.get(f"{base}/{export}/audiobook.m4b", headers={"Range": "bytes=0-255"})
+    audio = client.get(f"{export}/audiobook.m4b", headers={"Range": "bytes=0-255"})
     assert audio.status_code == 206 and len(audio.content) == 256
+    assert client.get(f"{export}/{quote(filename)}").content == audio_path.read_bytes()
+    downloaded = client.get(f"{export}/audiobook.m4b?download=true")
+    assert f"filename*=utf-8''{quote(filename)}" in downloaded.headers["content-disposition"]
+    assert client.get(f"{export}/unrelated.m4b").status_code == 404
+
+    # Reproduce the saved export layout of previous versions.
+    audio_path.rename(audio_path.with_name("audiobook.m4b"))
+    manifest["audio_file"] = "audiobook.m4b"
+    manifest_path = audio_path.with_name("chapters.json")
+    manifest_path.write_text(json.dumps(manifest))
+    assert "Éast / West: Research?" in client.get(base).text
+    legacy = client.get(f"{export}/audiobook.m4b?download=true")
+    assert legacy.status_code == 200
+    assert legacy.headers["content-disposition"] == downloaded.headers["content-disposition"]
+    manifest["audio_file"] = "../audiobook.m4b"
+    manifest_path.write_text(json.dumps(manifest))
+    assert client.get(f"{export}/audiobook.m4b").status_code == 404
     assert service.speech_budget.summary()["total_micros"] == 0
 
 
