@@ -48,5 +48,10 @@ codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$app"
 codesign --verify --deep --strict "$app"
 archive="$build_dir/Audiobook-Studio-macOS-$target_arch.zip"
 if [[ -f "$archive" ]]; then rm "$archive"; fi
-ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+# Package the signed bundle without AppleDouble sidecar files.
+ditto -c -k --norsrc --keepParent "$app" "$archive"
+archive_check=$(mktemp -d "$build_dir/archive-check.XXXXXX")
+trap 'rm -rf -- "$archive_check"' EXIT
+unzip -q "$archive" -d "$archive_check"
+codesign --verify --deep --strict "$archive_check/Audiobook Studio.app"
 printf '%s\n' "$archive"
