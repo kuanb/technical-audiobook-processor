@@ -6,6 +6,7 @@ import json
 import shutil
 import wave
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
@@ -540,7 +541,7 @@ def test_remove_and_restore_library_item_with_its_manuscript(desktop):
     assert service.store.get_job(job_id)["status"] == "paused"
 
 
-def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path):
+def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path, monkeypatch):
     from pypdf import PdfWriter
     from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -587,3 +588,20 @@ def test_desktop_pdf_import_uses_library_overview_for_errors(desktop, jats_path)
     assert "PDF text as written" in imported.text and "Could not import" not in imported.text
     publication_id = imported.url.params["publication_id"]
     assert service.load_manuscript(publication_id, "reading-01").text == "Read this page exactly."
+
+    writer.add_blank_page(300, 300)
+    mixed_pdf = io.BytesIO()
+    writer.write(mixed_pdf)
+    service.config = replace(service.config, pdf_ocr_helper=service.config.workspace / "ocr")
+
+    def recognize(helper, path, page_numbers):
+        assert helper == service.config.pdf_ocr_helper
+        assert path.name == "mixed.pdf" and path.read_bytes() == mixed_pdf.getvalue()
+        assert page_numbers == [2]
+        return {2: "Read the scanned second page."}
+
+    monkeypatch.setattr("audiobook.orchestration.intake.recognize_pdf_pages", recognize)
+    imported = client.post("/import", files={"source": ("mixed.pdf", mixed_pdf.getvalue())})
+    publication_id = imported.url.params["publication_id"]
+    manuscript = service.load_manuscript(publication_id, "reading-01")
+    assert manuscript.text == "Read this page exactly.\n\nRead the scanned second page."

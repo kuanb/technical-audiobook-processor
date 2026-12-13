@@ -21,12 +21,14 @@ class AppConfig:
     locale: str = "en-US"
     speaking_rate: float = 1.0
     workspace_budget_usd: float | None = None
+    pdf_ocr_helper: Path | None = None
 
     @classmethod
     def from_env(cls, workspace: Path | None = None) -> AppConfig:
         root = workspace or Path(os.getenv("AUDIOBOOK_WORKSPACE", "workspace"))
         speech = os.getenv("AUDIOBOOK_SPEECH_PROVIDER", "macos")
         budget = os.getenv("AUDIOBOOK_WORKSPACE_BUDGET_USD")
+        ocr_helper = os.getenv("AUDIOBOOK_PDF_OCR_HELPER")
         return cls(
             workspace=root.resolve(),
             providers=ProviderConfig(
@@ -40,4 +42,5 @@ class AppConfig:
             locale=os.getenv("AUDIOBOOK_SPEECH_LOCALE", "en-US"),
             speaking_rate=float(os.getenv("AUDIOBOOK_SPEAKING_RATE", "1")),
             workspace_budget_usd=float(budget) if budget is not None else None,
+            pdf_ocr_helper=Path(ocr_helper) if ocr_helper else None,
         )

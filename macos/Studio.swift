@@ -204,6 +204,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             var environment = ProcessInfo.processInfo.environment
             environment["AUDIOBOOK_DESKTOP_TOKEN"] = token
             environment["AUDIOBOOK_KEYCHAIN_HELPER"] = launcher.path
+            environment["AUDIOBOOK_PDF_OCR_HELPER"] = resources.appendingPathComponent("pdf-ocr").path
             environment["PATH"] = resources.appendingPathComponent("media").path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
             process.environment = environment
             try process.run()
