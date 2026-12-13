@@ -6,6 +6,7 @@ import struct
 import subprocess
 import zipfile
 import zlib
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +15,7 @@ from audiobook.config import AppConfig
 from audiobook.domain.models import FigureBlock, ParagraphBlock
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
+from audiobook.packaging.m4b import audiobook_filename
 from audiobook.providers.registry import ProviderConfig
 from audiobook.web import create_app
 
@@ -21,6 +23,19 @@ pytestmark = pytest.mark.skipif(
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
     reason="FFmpeg and ffprobe are required for audiobook packaging tests",
 )
+
+
+@pytest.mark.parametrize(
+    ("title", "filename"),
+    [
+        ("Asia’s Next Giant", "Asia’s Next Giant.m4b"),
+        ("../Éast / West: A reader’s guide?", "Éast West A reader’s guide.m4b"),
+        (" . / \\ ? ", "Untitled Audiobook.m4b"),
+        ("読" * 100, "読" * 66 + ".m4b"),
+    ],
+)
+def test_audiobook_filename_is_readable_and_usable_as_a_basename(title, filename):
+    assert audiobook_filename(title) == filename
 
 
 def _test_image() -> bytes:
@@ -115,6 +130,7 @@ def test_export_in_publication_order_with_cover_and_offline_cues(rendered_book, 
     )
 
     manifest = json.loads(book.manifest_path.read_text())
+    assert book.audio_path.name == manifest["audio_file"] == "Technical fixture.m4b"
     assert manifest["partial"] is False
     assert manifest["omitted_section_ids"] == []
     assert [chapter["render_job_id"] for chapter in manifest["chapters"]] == [first, second]
@@ -124,6 +140,7 @@ def test_export_in_publication_order_with_cover_and_offline_cues(rendered_book, 
     assert markers[1]["clips"][0]["start_ms"] == markers[1]["start_ms"]
 
     guide = book.guide_path.read_text()
+    assert f'src="{quote(book.audio_path.name)}"' in guide
     assert "Figure 1: Speed" in guide and "5 km" in guide
     assert "data:image/png;base64," in guide
     assert f'data-seek="{markers[1]["start_ms"]}"' in guide
@@ -150,7 +167,10 @@ def test_export_in_publication_order_with_cover_and_offline_cues(rendered_book, 
         "One; rate = 4%",
         "Two #2",
     ]
-    assert probe["format"]["tags"]["artist"] == "A. Reader"
+    tags = probe["format"]["tags"]
+    assert tags["title"] == tags["album"] == "Technical fixture"
+    assert tags["artist"] == tags["album_artist"] == "A. Reader"
+    assert tags["genre"] == "Audiobook" and tags["media_type"] == "2"
     assert any(stream["disposition"]["attached_pic"] for stream in probe["streams"])
 
 
@@ -171,6 +191,7 @@ def test_partial_selection_requires_opt_in_and_missing_clip_stops_export(rendere
     manifest = json.loads(partial.manifest_path.read_text())
     assert manifest["omitted_section_ids"] == ["second"]
     assert manifest["title"].endswith("(Partial audiobook)")
+    assert partial.audio_path.name == "Technical fixture (Partial audiobook).m4b"
 
     chunk_id = manifest["chapters"][0]["clips"][0]["chunk_id"]
     (directory / "sections" / "first" / "chunks" / f"{chunk_id}.wav").unlink()

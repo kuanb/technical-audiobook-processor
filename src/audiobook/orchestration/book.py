@@ -13,7 +13,7 @@ from pydantic import TypeAdapter
 from audiobook.domain.models import NarrationManuscript, Publication, RenderedSection, SpeechChunk
 from audiobook.orchestration.store import StateStore
 from audiobook.packaging.guide import build_book_guide
-from audiobook.packaging.m4b import ChapterInput, assemble_m4b
+from audiobook.packaging.m4b import ChapterInput, assemble_m4b, audiobook_filename
 
 CHUNK_ID = re.compile(r"chunk-[0-9a-f]{20}")
 EXPORT_VARIANT = re.compile(r"[0-9a-f]{16}")
@@ -27,6 +27,21 @@ class BookExport:
     guide_path: Path
     chapter_count: int
     partial: bool
+
+
+def book_audio_path(directory: Path, manifest: dict) -> Path:
+    filename = manifest.get("audio_file", "audiobook.m4b")
+    if (
+        not isinstance(filename, str)
+        or not filename.endswith(".m4b")
+        or Path(filename).name != filename
+        or "\\" in filename
+    ):
+        raise ValueError("Invalid audiobook filename in the export manifest")
+    path = (directory / filename).resolve()
+    if path.parent != directory.resolve() or not path.is_file():
+        raise ValueError("Audiobook file not found in the export directory")
+    return path
 
 
 def _legacy_render(
@@ -141,12 +156,13 @@ def export_book(
     ordered = [selected[section.id] for section in sections_in_order if section.id in selected]
     chapters = tuple(item[1] for item in ordered)
     title = publication.metadata.title + (" (Partial audiobook)" if partial else "")
+    filename = audiobook_filename(title)
     books = directory / "exports" / "books"
     books.mkdir(parents=True, exist_ok=True)
     target = books / f"{'partial-' if partial else ''}book-{uuid4().hex[:12]}"
     with TemporaryDirectory(dir=books) as temporary:
         staged = Path(temporary) / "export"
-        audio = staged / "audiobook.m4b"
+        audio = staged / filename
         timeline = assemble_m4b(
             chapters,
             audio,
@@ -189,12 +205,14 @@ def export_book(
         guide_data = tuple(
             (timing, render) for (_, _, render), timing in zip(ordered, timeline, strict=True)
         )
-        build_book_guide(publication, title, guide_data, staged / "reference-guide.html")
+        build_book_guide(
+            publication, title, guide_data, staged / "reference-guide.html", audio_filename=filename
+        )
         staged.rename(target)
 
     store.add_activity(publication.id, "success", f"Exported {len(chapters)} M4B chapters")
     return BookExport(
-        target / "audiobook.m4b",
+        target / filename,
         target / "chapters.json",
         target / "reference-guide.html",
         len(chapters),

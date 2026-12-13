@@ -4,6 +4,7 @@ import base64
 import html
 import mimetypes
 from pathlib import Path
+from urllib.parse import quote
 
 from audiobook.domain.models import (
     EquationBlock,
@@ -146,6 +147,8 @@ def build_book_guide(
     title: str,
     chapters: tuple[tuple[ChapterTiming, RenderedSection], ...],
     output_path: Path,
+    *,
+    audio_filename: str = "audiobook.m4b",
 ) -> None:
     navigation = []
     content = []
@@ -168,12 +171,13 @@ def build_book_guide(
                 f'<section id="chapter-{index}"><h2>{chapter_title}</h2><p>No narrated figures or tables.</p></section>'
             )
 
+    audio_href = quote(audio_filename, safe="")
     output_path.write_text(
         f"""<!doctype html><html lang="en"><meta charset="utf-8">
         <title>{html.escape(title)} — visual references</title>
         <style>{GUIDE_STYLE}</style><body><h1>{html.escape(title)}</h1>
-        <audio id="book" controls preload="metadata" src="audiobook.m4b"></audio>
-        <p><a href="audiobook.m4b">Open M4B</a> · <a href="chapters.json">Chapter timings</a></p>
+        <audio id="book" controls preload="metadata" src="{audio_href}"></audio>
+        <p><a href="{audio_href}">Open M4B</a> · <a href="chapters.json">Chapter timings</a></p>
         <nav aria-label="Chapters"><ol>{"".join(navigation)}</ol></nav>
         <p>Visual cues jump to the start of the rendered clip that contains the description.</p>
         {"".join(content)}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 import shutil
@@ -15,6 +16,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from audiobook.domain.models import Publication, Section
+from audiobook.orchestration.book import book_audio_path
 from audiobook.orchestration.intake import READING_FORMATS, create_project
 from audiobook.orchestration.library import (
     book_exports,
@@ -24,12 +26,12 @@ from audiobook.orchestration.library import (
 )
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
+from audiobook.packaging.m4b import audiobook_filename
 from audiobook.providers.google_tts import DEFAULT_VOICE
 from audiobook.providers.openai_draft import OpenAIDraftProvider
 from audiobook.web.desktop_settings import DesktopPreferences, DesktopSettings
 
 MEDIA_TYPES = {
-    "audiobook.m4b": "audio/mp4",
     "reference-guide.html": "text/html",
     "chapters.json": "application/json",
 }
@@ -374,11 +376,34 @@ def desktop_routes(
     @router.get("/books/{publication_id}/{book_id}/{filename}")
     def book_file(publication_id: str, book_id: str, filename: str, download: bool = False):
         publication = publication_for(publication_id)
-        root = service.publication_directory(publication.id) / "exports" / "books"
-        if not BOOK_ID.fullmatch(book_id) or filename not in MEDIA_TYPES:
+        root = (service.publication_directory(publication.id) / "exports" / "books").resolve()
+        directory = (root / book_id).resolve()
+        audio = filename.endswith(".m4b")
+        if (
+            not BOOK_ID.fullmatch(book_id)
+            or directory.parent != root
+            or (not audio and filename not in MEDIA_TYPES)
+        ):
             raise HTTPException(status_code=404, detail="Export not found")
-        path = (root / book_id / filename).resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file():
+        if audio:
+            manifest_path = (directory / "chapters.json").resolve()
+            try:
+                if manifest_path.parent != directory:
+                    raise ValueError("Invalid manifest path")
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                path = book_audio_path(directory, manifest)
+                if filename not in {"audiobook.m4b", path.name}:
+                    raise ValueError("Invalid audiobook name")
+                download_name = audiobook_filename(
+                    manifest.get("title", publication.metadata.title)
+                )
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                raise HTTPException(status_code=404, detail="Export not found") from exc
+            return FileResponse(
+                path, media_type="audio/mp4", filename=download_name if download else None
+            )
+        path = (directory / filename).resolve()
+        if path.parent != directory or not path.is_file():
             raise HTTPException(status_code=404, detail="Export not found")
         return FileResponse(
             path, media_type=MEDIA_TYPES[filename], filename=filename if download else None

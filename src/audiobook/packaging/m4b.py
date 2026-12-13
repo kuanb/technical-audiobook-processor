@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+import unicodedata
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,7 @@ from audiobook.packaging.audio import AudioPackagingError
 SAMPLE_RATE = 24_000
 FRAME_BYTES = 2
 CHAPTER_PAUSE_MS = 250
+INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +38,13 @@ class ChapterTiming:
     start_ms: int
     end_ms: int
     clips: tuple[ClipTiming, ...]
+
+
+def audiobook_filename(title: str) -> str:
+    title = unicodedata.normalize("NFC", title)
+    name = " ".join(INVALID_FILENAME_CHARACTERS.sub(" ", title).split()).strip(" .")
+    name = name.encode("utf-8")[:200].decode("utf-8", errors="ignore").rstrip(" .")
+    return f"{name or 'Untitled Audiobook'}.m4b"
 
 
 def _run(command: list[str], *, timeout: int = 300) -> bytes:
@@ -130,16 +140,8 @@ def _metadata_value(value: str) -> str:
     return value
 
 
-def _write_metadata(
-    path: Path, title: str, author: str, timeline: tuple[ChapterTiming, ...]
-) -> None:
-    lines = [
-        ";FFMETADATA1",
-        f"title={_metadata_value(title)}",
-        f"artist={_metadata_value(author)}",
-        "genre=Audiobook",
-        "media_type=2",
-    ]
+def _write_metadata(path: Path, tags: dict[str, str], timeline: tuple[ChapterTiming, ...]) -> None:
+    lines = [";FFMETADATA1", *(f"{key}={_metadata_value(value)}" for key, value in tags.items())]
     for chapter in timeline:
         lines.extend(
             [
@@ -153,7 +155,9 @@ def _write_metadata(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _verify_audiobook(path: Path, timeline: tuple[ChapterTiming, ...], has_cover: bool) -> None:
+def _verify_audiobook(
+    path: Path, timeline: tuple[ChapterTiming, ...], has_cover: bool, tags: dict[str, str]
+) -> None:
     report = json.loads(
         _run(
             [
@@ -169,6 +173,10 @@ def _verify_audiobook(path: Path, timeline: tuple[ChapterTiming, ...], has_cover
             ]
         )
     )
+    written_tags = report["format"].get("tags", {})
+    for key, value in tags.items():
+        if value and written_tags.get(key) != " ".join(value.splitlines()):
+            raise AudioPackagingError(f"Encoded audiobook is missing the expected {key} tag")
     markers = report.get("chapters", [])
     if len(markers) != len(timeline):
         raise AudioPackagingError("Encoded audiobook has an unexpected chapter count")
@@ -214,7 +222,15 @@ def assemble_m4b(
             staging / name for name in ("audio.wav", "book.ffmeta", "book.m4b")
         )
         timeline = _prepare_audio(chapters, pcm)
-        _write_metadata(metadata, title, author, timeline)
+        tags = {
+            "title": title,
+            "album": title,
+            "artist": author,
+            "album_artist": author,
+            "genre": "Audiobook",
+            "media_type": "2",
+        }
+        _write_metadata(metadata, tags, timeline)
         command = [
             "ffmpeg",
             "-v",
@@ -250,6 +266,6 @@ def assemble_m4b(
             ]
         )
         _run(command)
-        _verify_audiobook(encoded, timeline, cover is not None)
+        _verify_audiobook(encoded, timeline, cover is not None, tags)
         encoded.replace(output)
     return timeline

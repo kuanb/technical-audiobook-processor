@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from audiobook.domain.models import Publication, Section
-from audiobook.orchestration.book import BookExport, export_book
+from audiobook.orchestration.book import BookExport, book_audio_path, export_book
 from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.spending import MICROS_PER_USD
 from audiobook.orchestration.store import StateStore
@@ -109,10 +109,9 @@ def _book_voices(manifest: dict, store: StateStore) -> list[dict]:
 def book_exports(directory: Path, store: StateStore) -> list[dict]:
     exports = []
     for file in (directory / "exports" / "books").glob("*/chapters.json"):
-        if not (file.parent / "audiobook.m4b").is_file():
-            continue
         try:
             manifest = json.loads(file.read_text())
+            book_audio_path(file.parent, manifest)
             last = manifest["chapters"][-1]
             exports.append(
                 {
@@ -124,6 +123,6 @@ def book_exports(directory: Path, store: StateStore) -> list[dict]:
                     "voices": _book_voices(manifest, store),
                 }
             )
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
+        except (AttributeError, OSError, ValueError, KeyError, IndexError, TypeError):
             continue
     return sorted(exports, key=lambda item: item["modified"], reverse=True)
