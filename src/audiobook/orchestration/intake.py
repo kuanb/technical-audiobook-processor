@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from audiobook.domain.models import ParagraphBlock, Publication
 from audiobook.ingestion import ingest
+from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
 from audiobook.orchestration.library import narrated_sections
 from audiobook.orchestration.service import ApplicationService, _file_lock, _write_atomic
 from audiobook.orchestration.spending import SpeechBudget
@@ -31,19 +32,22 @@ Edition = Literal["original", "summary", "both"]
 SUMMARY_SUFFIX = " — OpenAI summary"
 
 
-def _pdf_parts(path: Path) -> tuple[str | None, tuple[ReadingPart, ...]]:
+def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str | None, tuple[ReadingPart, ...]]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
     try:
         reader = PdfReader(path)
     except PdfReadError as exc:
-        raise ValueError("The file could not be read as a PDF. Try a fresh copy.") from exc
+        raise ValueError(f"{path.name} could not be read as a PDF. Try a fresh copy.") from exc
     if reader.is_encrypted:
-        raise ValueError("Choose an unencrypted source PDF.")
+        raise ValueError(f"{path.name} is encrypted. Choose an unencrypted source PDF.")
+    page_text = {number: page.extract_text().strip() for number, page in enumerate(reader.pages, 1)}
+    missing = [number for number, text in page_text.items() if not text]
+    if missing and ocr_helper is not None:
+        page_text.update(recognize_pdf_pages(ocr_helper, path, missing))
     parts = []
-    for number, page in enumerate(reader.pages, start=1):
-        text = page.extract_text().strip()
+    for number, text in page_text.items():
         if not text:
             continue
         paragraphs = tuple(
@@ -51,13 +55,15 @@ def _pdf_parts(path: Path) -> tuple[str | None, tuple[ReadingPart, ...]]:
         )
         parts.append(ReadingPart(heading=f"Page {number}", paragraphs=paragraphs))
     if not parts:
+        if ocr_helper is not None:
+            raise ValueError(f"Local text recognition found no readable text in {path.name}.")
         raise ValueError(
-            "This PDF has no selectable text. Import the publisher’s JATS XML or an OCR copy."
+            f"{path.name} has no selectable text. Import the publisher’s JATS XML or an OCR copy."
         )
     return (reader.metadata.title if reader.metadata else None), tuple(parts)
 
 
-def _source(path: Path) -> tuple[str, str, tuple[ReadingPart, ...]]:
+def _source(path: Path, ocr_helper: Path | None) -> tuple[str, str, tuple[ReadingPart, ...]]:
     suffix = path.suffix.lower()
     title = path.stem.replace("_", " ")
     author = "Source author not supplied"
@@ -75,7 +81,7 @@ def _source(path: Path) -> tuple[str, str, tuple[ReadingPart, ...]]:
         title = publication.metadata.title
         author = ", ".join(publication.metadata.authors) or author
     elif suffix == ".pdf":
-        pdf_title, parts = _pdf_parts(path)
+        pdf_title, parts = _pdf_parts(path, ocr_helper)
         title = pdf_title.strip() if pdf_title and pdf_title.strip() else title
     elif suffix in {".txt", ".md"}:
         text = path.read_text(encoding="utf-8-sig").strip()
@@ -107,10 +113,12 @@ def _retain_inputs(directory: Path, sources: tuple[Path, ...]) -> tuple[Path, ..
     return tuple(originals)
 
 
-def _readings(directory: Path, originals: tuple[Path, ...], author: str) -> tuple[Reading, ...]:
+def _readings(
+    directory: Path, originals: tuple[Path, ...], author: str, ocr_helper: Path | None
+) -> tuple[Reading, ...]:
     readings = []
     for index, path in enumerate(originals, start=1):
-        label, source_author, parts = _source(path)
+        label, source_author, parts = _source(path, ocr_helper)
         with path.open("rb") as handle:
             digest = hashlib.file_digest(handle, "sha256").hexdigest()
         readings.append(
@@ -221,7 +229,9 @@ def create_project(
     directory = service.config.workspace / "intake" / uuid4().hex
     directory.mkdir(parents=True)
     originals = _retain_inputs(directory, sources)
-    readings = _readings(directory, originals[:1] if structured else originals, author)
+    readings = _readings(
+        directory, originals[:1] if structured else originals, author, service.config.pdf_ocr_helper
+    )
     title = title or readings[0].title
     manifest = AnthologyManifest(
         id="studio-book",

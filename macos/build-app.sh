@@ -22,6 +22,8 @@ cp "$root/macos/Info.plist" "$contents/"
 
 swiftc -target "$target_arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" -O \
   "$root/macos/Studio.swift" -o "$contents/MacOS/Audiobook Studio"
+swiftc -target "$target_arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" -O \
+  "$root/macos/pdf-ocr.swift" -o "$contents/Resources/pdf-ocr"
 swiftc "$root/macos/icon.swift" -o "$build_dir/draw-icon"
 "$build_dir/draw-icon" "$root/macos/studio-mark.png" "$build_dir/source-icon.png"
 for size in 16 32 128 256 512; do
