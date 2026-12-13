@@ -10,7 +10,9 @@ from typer.testing import CliRunner
 
 from audiobook.cli import app
 from audiobook.config import AppConfig
+from audiobook.domain.models import RenderedSection
 from audiobook.orchestration import ApplicationService
+from audiobook.orchestration.book import export_book
 from audiobook.orchestration.speech import section_render_lock
 from audiobook.providers.contracts import (
     ProviderError,
@@ -19,6 +21,7 @@ from audiobook.providers.contracts import (
     SpeechRequest,
 )
 from audiobook.providers.google_tts import DEFAULT_VOICE, GoogleCloudSpeechProvider
+from audiobook.providers.http import google_error
 from audiobook.providers.mock import MockSpeechProvider
 from audiobook.providers.registry import ProviderConfig
 from audiobook.web import create_app
@@ -164,6 +167,59 @@ def test_cloud_render_resumes_cached_clips_and_is_playable(monkeypatch, section_
     assert client.get(f"{section_url}/audio?render={job_id}").content == cloud_audio.read_bytes()
     assert client.get(f"{section_url}/guide?render={job_id}").status_code == 200
     assert client.get(f"{section_url}/audio?render={failed['id']}").status_code == 404
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for audio assembly")
+@pytest.mark.parametrize("cap", [None, "run", "workspace"])
+def test_chirp_splits_rejected_clip_and_continues_within_budget(
+    monkeypatch, section_for_synthesis, cap
+):
+    service, publication = section_for_synthesis
+    config = _google_config(service, limit=1.0)
+    cloud = ApplicationService(config)
+    plan = cloud.plan_synthesis(publication.id, "sec008")
+    first, rejected, *_ = plan.clips
+    if cap == "run":
+        cloud = ApplicationService(_google_config(service, limit=plan.estimated_cost_usd))
+    elif cap == "workspace":
+        cloud = ApplicationService(replace(config, workspace_budget_usd=plan.estimated_cost_usd))
+    calls = []
+
+    def mock_chirp(self, request):
+        calls.append(request)
+        if request.request_id == rejected.request.request_id:
+            raise google_error(400, message="Input contains sentences that are too long.")
+        result = MockSpeechProvider().synthesize(request)
+        return result.model_copy(update={"usage": ProviderUsage(cost_usd=None)})
+
+    monkeypatch.setattr(GoogleCloudSpeechProvider, "synthesize", mock_chirp)
+    if cap:
+        with pytest.raises(ProviderError, match=f"{cap} limit"):
+            cloud.synthesize(publication.id, "sec008", live=True)
+        assert calls == [first.request, rejected.request]
+        # A fresh process remembers the split and reuses the first completed clip.
+        cloud = ApplicationService(config)
+    _, job_id = cloud.synthesize(publication.id, "sec008", live=True)
+    assert calls[:2] == [first.request, rejected.request]
+    assert "".join(call.text for call in calls[2:4]) == rejected.request.text
+    assert len(calls) == len(plan.clips) + 2
+    spend = cloud.speech_budget.summary()
+    assert spend["unconfirmed"] == 1 and spend["reserved"] == 0
+    assert spend["total_micros"] == sum(len(request.text) * 30 for request in calls)
+    section = cloud.manuscript_path(publication.id, "sec008").parent
+    snapshot = RenderedSection.model_validate_json(
+        (section / "renders" / f"{job_id}.json").read_bytes()
+    )
+    assert snapshot.chunks[1].text + snapshot.chunks[2].text == rejected.request.text
+    rendered = export_book(
+        store=cloud.store,
+        publication=publication,
+        directory=cloud.publication_directory(publication.id),
+        render_ids=[job_id],
+        allow_partial=True,
+    )
+    assert rendered.audio_path.is_file()
+    assert cloud.plan_synthesis(publication.id, "sec008").estimated_cost_usd == 0
 
 
 def test_reservations_recover_and_recheck_provider_reported_cost(

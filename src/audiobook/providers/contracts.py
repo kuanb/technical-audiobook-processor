@@ -127,6 +127,7 @@ class ProviderErrorCode(StrEnum):
     TRANSIENT = "transient"
     RATE_LIMITED = "rate_limited"
     INVALID_REQUEST = "invalid_request"
+    INPUT_TOO_LONG = "input_too_long"
     PERMANENT = "permanent"
     BUDGET_EXCEEDED = "budget_exceeded"
     UNAVAILABLE = "unavailable"

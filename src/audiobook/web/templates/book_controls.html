@@ -33,6 +33,7 @@
       <summary>Google Cloud cost and approval</summary>
       {% if estimate is not none %}<p>Estimated Google cost <strong>USD {{ '%.6f' | format(estimate) }}</strong></p>{% endif %}
       <label>Google run limit (USD) <input inputmode="decimal" type="number" name="run_limit" min="0" step="0.000001" value="{{ run_limit }}"></label>
+      <p class="hint">If Chirp rejects a long clip, shorter requests can add to the estimate within your run limit.</p>
       <p class="hint">USD {{ '%.6f' | format(remaining_budget) }} remaining in this workspace. <a href="/desktop/settings">Workspace settings</a></p>
       <label class="check"><input type="checkbox" name="approve" value="true"> Approve sending the reviewed narration to Google Cloud within this limit</label>
     </details>

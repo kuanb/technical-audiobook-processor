@@ -86,7 +86,9 @@ def google_error(
         }.get(status, "Google Cloud Text-to-Speech failed to return audio.")
     return ProviderError(
         f"{description} (HTTP {status})",
-        code=_error_code(status),
+        code=ProviderErrorCode.INPUT_TOO_LONG
+        if reason == "SENTENCE_TOO_LONG"
+        else _error_code(status),
         provider_id="google",
         http_status=status,
         reason=reason,

@@ -62,5 +62,6 @@ def test_google_invalid_argument_classifies_long_sentences_without_copying_text(
 
     assert raised.value.http_status == 400
     assert raised.value.reason == "SENTENCE_TOO_LONG"
+    assert raised.value.code == ProviderErrorCode.INPUT_TOO_LONG
     assert "unusually long sentence" in str(raised.value)
     assert private_text not in str(raised.value)
