@@ -58,6 +58,7 @@ def _table_html(block: TableBlock | PseudocodeBlock) -> str:
             for row in rows
         )
         + "</table>"
+        + "".join(f"<p>{html.escape(note)}</p>" for note in block.notes)
     )
 
 

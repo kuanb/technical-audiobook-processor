@@ -182,10 +182,15 @@
                           {% for row in block.headers %}<tr>{% for cell in row %}<th>{{ cell }}</th>{% endfor %}</tr>{% endfor %}
                           {% for row in block.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}
                         </table></div>
+                        {% for note in block.notes %}<p class="caption">{{ note }}</p>{% endfor %}
                       {% elif block.kind == 'equation' %}
                         <div class="equation">{{ block.text }}</div>
                       {% endif %}
-                      <small class="source-location">{{ block.source.xpath }}</small>
+                      <small class="source-location">
+                        {% if block.source.source_format == 'pdf' and pdf_source_ready %}
+                          <a href="/desktop/books/{{ publication.id | urlencode }}/sections/{{ section.id | urlencode }}/source-pdf#page={{ block.source.page_start }}" target="_blank" rel="noopener">{{ block.source.xpath }}</a>
+                        {% else %}{{ block.source.xpath }}{% endif %}
+                      </small>
                     </article>
                 {% else %}
                   <div class="empty-pane">No technical elements were extracted in this section.</div>

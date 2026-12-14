@@ -83,6 +83,7 @@ class TableBlock(BlockBase):
     caption: str
     headers: tuple[tuple[str, ...], ...] = ()
     rows: tuple[tuple[str, ...], ...] = ()
+    notes: tuple[str, ...] = ()
     asset: Asset | None = None
 
 

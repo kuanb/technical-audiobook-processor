@@ -1,0 +1,10 @@
+{
+  "layout": [
+    "Conditions before the upgrades varied by season.\n\nTable 4.2 Equipment additions at Harbor Mill\n\n  Date               Equipment                Supplier                  Output\n\n  Apr., 1978         Looms, 14                West Works                Canvas\n\n  Jun., 1981         Frames, 20               Nord Machines             Coarse thread\n                                              (Denmark)\n\n                     Looms, 8                 River Engineering         Canvas",
+    "  Date               Equipment                Supplier                  Output\n\n  Mar., 1984         Spindles, 35             Cedar Engineering         Spun yarn\n                                              (Canada)                  for netting\n\n  Aug., 1986         Frames, 10               Bay Works                 Fine thread\n\nNote: Dates are installation dates.\n\nSource: Harbor Mill maintenance records.\n\nAs shown in Table 4.2, output changed after the installations."
+  ],
+  "plain": [
+    "Conditions before the upgrades varied by season.\nTable 4.2 Equipment additions at Harbor Mill\nDate Equipment Supplier Output\nApr., 1978 Looms, 14 West Works Canvas\nJun., 1981 Frames, 20 Nord Machines (Denmark) Coarse thread\nLooms, 8 River Engineering Canvas",
+    "Date Equipment Supplier Output\nMar., 1984 Spindles, 35 Cedar Engineering (Canada) Spun yarn for netting\nAug., 1986 Frames, 10 Bay Works Fine thread\nNote: Dates are installation dates.\nSource: Harbor Mill maintenance records.\nAs shown in Table 4.2, output changed after the installations."
+  ]
+}
