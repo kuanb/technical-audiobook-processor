@@ -72,6 +72,44 @@ def test_prepare_preserves_legacy_prose_and_editorial_edits(jats_path, tmp_path)
     assert "Edited narration" in page.text and "Edited locally" in page.text
 
 
+def test_manuscript_removal_survives_reprepare_and_excludes_blocks_from_speech(jats_path, tmp_path):
+    config = config_for(tmp_path / "workspace")
+    service = ApplicationService(config)
+    publication = service.import_publication(jats_path)
+    section = publication.section("sec008")
+    manuscript, _ = service.prepare(publication.id, section.id)
+    source, visual, *remaining = manuscript.entries
+    assert source.entry_type == "source_prose"
+    assert visual.entry_type == "editorial_replacement"
+    section_url = f"/publications/{publication.id}/sections/{section.id}"
+    source_url = f"{section_url}/entries/{source.id}"
+    visual_url = f"{section_url}/entries/{visual.id}"
+    client = TestClient(create_app(service))
+    missing = client.post(source_url, data={"action": "save"})
+    assert "Narration text is missing." in missing.text
+    assert source_url in missing.text
+
+    deleted = client.post(source_url, data={"action": "remove", "text": source.text})
+    assert deleted.is_success
+    assert source_url not in deleted.text
+    assert f"Remove block {visual.source_block_id} from narration" in deleted.text
+    blank = client.post(visual_url, data={"text": ""})
+    assert blank.is_success
+    assert visual_url not in blank.text
+    assert f'id="source-{visual.source_block_id}"' in blank.text
+
+    restarted = ApplicationService(config)
+    prepared_again, _ = restarted.prepare(publication.id, section.id)
+    assert [entry for entry in prepared_again.entries if entry.text] == remaining
+    assert all(entry.edited for entry in prepared_again.entries if not entry.text)
+    plan = restarted.plan_synthesis(publication.id, section.id)
+    assert {identifier for clip in plan.clips for identifier in clip.chunk.entry_ids} == {
+        entry.id for entry in remaining
+    }
+    assert restarted.load_publication(publication.id).section(section.id) == section
+    assert Path(publication.source_path).read_bytes() == jats_path.read_bytes()
+
+
 def test_import_preserves_originals_and_reuses_identical_source(jats_path, tmp_path):
     service = ApplicationService(config_for(tmp_path / "workspace"))
     reference = tmp_path / "sample.pdf"
