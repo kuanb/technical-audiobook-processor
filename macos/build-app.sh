@@ -47,6 +47,7 @@ metadata_dir=$(basename "$(dirname "$metadata")")
   --name studio-server --paths "$root/src" --distpath "$contents/Resources" \
   --workpath "$build_dir/pyinstaller" --specpath "$build_dir" \
   --collect-data audiobook --collect-data certifi --hidden-import pypdf \
+  --recursive-copy-metadata pdfplumber \
   --add-data "$metadata:$metadata_dir" \
   --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.h11_impl \
   --hidden-import uvicorn.lifespan.on "$root/macos/backend.py"

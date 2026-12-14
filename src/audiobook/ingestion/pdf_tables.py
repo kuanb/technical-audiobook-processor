@@ -5,8 +5,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pdfplumber.page import Page
+    from pdfplumber.table import Table
 
 _CAPTION = re.compile(r"^(Table\s+\d+(?:\.\d+)*[a-z]?)(?:\s*[:.–—]\s*|\s+)(.+)$", re.I)
 _CELL = re.compile(r"\S+(?: \S+)*")
@@ -15,6 +21,9 @@ _FOOTER = re.compile(
     r"^(?:page \d+ of \d+\s*$|printed from oxford scholarship online\b|\d+\s*$)", re.I
 )
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_RULED_CAPTION = re.compile(r"^(Table\s+\d+(?:\.\d+)*[a-z]?)\s*[:.–—]\s*(\S.*)$", re.I)
+_TABLE_DOI = re.compile(r"^https?://(?:dx\.)?doi\.org/\S+\.t0*(\d+)$", re.I)
+_NUMBER = re.compile(r"[+−-]?(?:\d[\d,.]*|\.\d+)(?:\s*%|\*+)?")
 
 
 @dataclass(frozen=True)
@@ -264,3 +273,155 @@ def extract_pdf_tables(
                     )
                 )
     return tuple(tables)
+
+
+def _ruled_grids(page: Page) -> Iterator[Table]:
+    finder = page.debug_tablefinder()
+    for grid in finder.tables:
+        left, top, right, bottom = grid.bbox
+        # Some tables omit both outside vertical borders. Extend the grid only
+        # when its first and last horizontal rules agree on the full width.
+        bounds = []
+        for y in (top, bottom):
+            rules = [
+                (edge["x0"], edge["x1"])
+                for edge in finder.edges
+                if edge["orientation"] == "h"
+                and abs(edge["top"] - y) < 1
+                and edge["x0"] <= left + 1
+                and edge["x1"] >= right - 1
+            ]
+            bounds.append(max(rules, key=lambda span: span[1] - span[0], default=(left, right)))
+        (x0, x1), (end_left, end_right) = bounds
+        if abs(x0 - end_left) < 1 and abs(x1 - end_right) < 1 and (x0 < left - 1 or x1 > right + 1):
+            cropped = page.crop((x0, top, x1, bottom))
+            expanded = cropped.find_tables({"explicit_vertical_lines": [x0, x1]})
+            if len(expanded) == 1 and len(expanded[0].rows) == len(grid.rows):
+                grid = expanded[0]
+        yield grid
+
+
+def _ruled_table(page: Page, grid: Table, raw: tuple[str, ...]) -> PDFTable | None:
+    left, top, right, bottom = grid.bbox
+    above = page.crop((left, max(page.bbox[1], top - 48), right, top))
+    preceding = above.extract_text(x_tolerance=0.7).splitlines()
+    caption_index = next(
+        (i for i in reversed(range(len(preceding))) if _RULED_CAPTION.match(preceding[i])), None
+    )
+    if caption_index is None:
+        return None
+    caption_lines = preceding[caption_index:]
+    match = _RULED_CAPTION.fullmatch(caption_lines[0])
+    assert match is not None
+    label, caption = match.groups()
+
+    grid_text = grid.extract(x_tolerance=0.7)
+    width = len(grid_text[0])
+    if not 2 <= width <= 24:
+        return None
+    rows = [
+        tuple(" ".join(cell.split()) if cell is not None else None for cell in row)
+        for row in grid_text
+    ]
+    start = next(
+        (
+            i
+            for i, (first, *values) in enumerate(rows[1:], 1)
+            if any(_NUMBER.fullmatch(value or "") for value in values)
+            or (first and not any(values))
+        ),
+        None,
+    )
+    if start is None or start > 4 or len(rows) - start < 2:
+        return None
+
+    span_lines = [*caption_lines, *(" ".join(cell or "" for cell in row) for row in rows)]
+    below = page.crop((left, bottom, right, min(page.bbox[3], bottom + 36)))
+    following = below.extract_text(x_tolerance=0.7).splitlines()
+    label_number = label.split()[-1]
+    footnote_end = next(
+        (
+            i + 1
+            for i, line in enumerate(following)
+            if (doi := _TABLE_DOI.fullmatch(line)) and doi[1] == label_number
+        ),
+        0,
+    )
+    notes = following[:footnote_end]
+    span = _align(page.page_number, (*span_lines, *notes), raw)
+    if span is None:
+        return None
+
+    headers = []
+    for row in rows[:start]:
+        previous = ""
+        parts = []
+        for cell in row:
+            # A missing cell shares the previous heading across a ruled span.
+            if cell is not None:
+                previous = cell
+            parts.append(previous)
+        headers.append(tuple(parts))
+    header = _joined(headers)
+    if not all(header):
+        return None
+    return PDFTable(
+        label,
+        " ".join((caption, *caption_lines[1:])),
+        header,
+        tuple(tuple(cell or "" for cell in row) for row in rows[start:]),
+        tuple(notes[:-1]),
+        (span,),
+    )
+
+
+def recover_ruled_tables(
+    source: Path, raw_pages: dict[int, tuple[str, ...]], tables: tuple[PDFTable, ...]
+) -> tuple[PDFTable, ...]:
+    """Use printed cell boundaries when spacing alone cannot recover a PDF table."""
+    try:
+        from pdfminer.psexceptions import PSException
+        from pdfplumber import open as open_pdf
+        from pdfplumber.utils.exceptions import PdfminerException
+    except ImportError:
+        return tables
+
+    covered = {(span.page, table.label.casefold()) for table in tables for span in table.spans}
+    candidates = [
+        (page, raw)
+        for page, raw in raw_pages.items()
+        if any(
+            (caption := _RULED_CAPTION.match(line.strip()))
+            and (page, caption[1].casefold()) not in covered
+            for line in raw
+        )
+    ]
+    if not candidates:
+        return tables
+
+    found = list(tables)
+    try:
+        with open_pdf(source) as pdf:
+            for number, raw in candidates:
+                if not 1 <= number <= len(pdf.pages):
+                    continue
+                page = pdf.pages[number - 1]
+                for grid in _ruled_grids(page):
+                    table = _ruled_table(page, grid, raw)
+                    if table is None or (number, table.label.casefold()) in covered:
+                        continue
+                    span = table.spans[0]
+                    if any(
+                        other.page == number
+                        and other.start_line < span.end_line
+                        and span.start_line < other.end_line
+                        for item in found
+                        for other in item.spans
+                    ):
+                        continue
+                    found.append(table)
+                    covered.add((number, table.label.casefold()))
+    except (OSError, ValueError, PSException, PdfminerException):
+        # Keep other recovered tables when a later page cannot be read.
+        pass
+    return tuple(sorted(found, key=lambda table: (table.spans[0].page, table.spans[0].start_line)))

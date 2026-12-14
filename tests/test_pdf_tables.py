@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from audiobook.config import AppConfig
@@ -99,6 +100,118 @@ def _make_pdf(path: Path) -> None:
         stream.set_data(("BT /F1 9 Tf 17 TL 28 535 Td " + "\n".join(lines) + " ET").encode("ascii"))
         page.replace_contents(stream)
     writer.write(path)
+
+
+def test_ruled_pdf_table_preserves_sparse_cells_and_wraps(tmp_path):
+    pytest.importorskip("pdfplumber")
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=560, height=640)
+    key = NameObject
+    page[key("/Resources")] = DictionaryObject(
+        {
+            key("/Font"): DictionaryObject(
+                {
+                    key("/F1"): DictionaryObject(
+                        {
+                            key("/Type"): key("/Font"),
+                            key("/Subtype"): key("/Type1"),
+                            key("/BaseFont"): key("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    # Only the interior vertical rules are printed. Positions of the centered
+    # headers and data differ. The second data row has a wrapped label.
+    rules = [
+        *(f"36 {y} m 524 {y} l S" for y in (540, 510, 490, 470, 440, 420)),
+        *(f"{x} 540 m {x} 420 l S" for x in (150, 236, 315, 410)),
+    ]
+    texts = [
+        (36, 580, "Conditions before the survey were similar."),
+        (36, 553, "Table 1. Survey weights by county."),
+        (55, 528, "County"),
+        (179, 528, "Total"),
+        (251, 528, "Private"),
+        (339, 528, "Retail"),
+        (432, 528, "Manufacturing"),
+        (168, 517, "employment"),
+        (260, 517, "sector"),
+        *((x, 497, "Weight") for x in (178, 257, 337, 451)),
+        (36, 477, "Alder County"),
+        (182, 477, "0.451"),
+        (454, 477, "0.057"),
+        (36, 458, "Meadowbrook"),
+        (36, 446, "County"),
+        (261, 458, "0.135"),
+        (36, 427, "Brook County"),
+        (341, 427, "0.194"),
+        (36, 405, "Blank cells correspond to a weight of zero."),
+        (36, 392, "https://doi.org/10.1234/example.t001"),
+        (36, 369, "These estimates support the following discussion."),
+    ]
+    stream = DecodedStreamObject()
+    stream.set_data(
+        " ".join(
+            [*rules, *(f"BT /F1 9 Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET" for x, y, text in texts)]
+        ).encode("ascii")
+    )
+    page.replace_contents(stream)
+    pdf = tmp_path / "sparse.pdf"
+    writer.write(pdf)
+
+    service = ApplicationService(
+        AppConfig(workspace=tmp_path / "library", providers=ProviderConfig(speech="mock"))
+    )
+    app = create_app(service, desktop_token="test-token", keychain=tmp_path / "unused")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        client.get("/desktop/session?token=test-token")
+        response = client.post(
+            "/desktop/new",
+            data={"title": "County survey", "kind": "collection"},
+            files={"sources": (pdf.name, pdf.read_bytes())},
+        )
+        publication_id = response.url.params["publication_id"]
+        section_id = "reading-01"
+        raw = service.store.load_publication(publication_id)
+        draft = assemble_manuscript(raw, section_id, service.providers.editorial)
+        assert "Meadowbrook" in draft.text
+        service.save_manuscript(draft)
+        manuscript_path = service.manuscript_path(publication_id, section_id)
+        original = manuscript_path.read_bytes()
+
+        chapter = service.load_publication(publication_id).section(section_id)
+        (table,) = [block for block in chapter.blocks if isinstance(block, TableBlock)]
+        assert table.headers == (
+            (
+                "County",
+                "Total employment Weight",
+                "Private sector Weight",
+                "Retail Weight",
+                "Manufacturing Weight",
+            ),
+        )
+        assert table.rows == (
+            ("Alder County", "0.451", "", "", "0.057"),
+            ("Meadowbrook County", "", "0.135", "", ""),
+            ("Brook County", "", "", "0.194", ""),
+        )
+        assert table.notes == ("Blank cells correspond to a weight of zero.",)
+        review = client.get(
+            "/", params={"publication_id": publication_id, "section_id": section_id}
+        )
+        assert f'id="source-{table.id}"' in review.text
+        assert "<td>Meadowbrook County</td><td></td><td>0.135</td>" in review.text
+        spoken = service.load_manuscript(publication_id, section_id).text
+        assert "See Table 1 in the source PDF." in spoken
+        assert "Meadowbrook" not in spoken and "10.1234" not in spoken
+        assert "Conditions before the survey were similar." in spoken
+        assert "These estimates support the following discussion." in spoken
+        assert manuscript_path.read_bytes() == original
 
 
 def test_existing_pdf_manuscript_exposes_table_for_review_and_speech(tmp_path):
