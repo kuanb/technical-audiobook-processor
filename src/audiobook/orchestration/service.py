@@ -30,8 +30,11 @@ from audiobook.editorial.manuscript import preserve_manuscript_edits
 from audiobook.ingestion import ingest
 from audiobook.ingestion.jats import download_plos_asset
 from audiobook.orchestration.pdf_manuscript import (
+    PDFReadingProjection,
     narration_after_cleanup,
     pdf_sources,
+    read_pdf_projection,
+    retained_publication,
     section_cleanup,
     source_cleanup,
 )
@@ -180,8 +183,13 @@ class ApplicationService:
             for row in sources
             if row["section_json"] and row["included"]
         )
+        pdfs = self._publication_pdf_sources(publication_id, sources)
         sections = tuple(
-            section.model_copy(
+            (
+                read_pdf_projection(section, pdfs[section.id]).section_with_tables(section)
+                if section.id in pdfs
+                else section
+            ).model_copy(
                 update={
                     "title": titles.get(section.id)
                     or clean_source_title(section.title)
@@ -222,27 +230,53 @@ class ApplicationService:
             self.publication_directory(publication_id) / "sections" / section_id / "manuscript.json"
         )
 
+    def _publication_pdf_sources(
+        self, publication_id: str, additions: list[dict]
+    ) -> dict[str, Path]:
+        sources = pdf_sources(self.config.workspace, publication_id)
+        retained = self.publication_directory(publication_id) / "collection-sources"
+        for item in additions:
+            if item["source_path"]:
+                source = Path(item["source_path"])
+                if source.suffix.lower() == ".pdf" and source.resolve().is_relative_to(
+                    retained.resolve()
+                ):
+                    sources[item["section_id"]] = source
+        return sources
+
     def publication_pdf_source(self, publication_id: str, section_id: str) -> Path | None:
+        additions = self.store.collection_sources(publication_id)
+        return self._publication_pdf_sources(publication_id, additions).get(section_id)
+
+    def _pdf_projection(self, publication_id: str, section_id: str) -> PDFReadingProjection | None:
+        additions = self.store.collection_sources(publication_id)
+        source = self._publication_pdf_sources(publication_id, additions).get(section_id)
+        if source is None:
+            return None
         addition = next(
             (
-                row
-                for row in self.store.collection_sources(publication_id)
-                if row["section_id"] == section_id and row["source_path"]
+                row["section_json"]
+                for row in additions
+                if row["section_id"] == section_id and row["section_json"]
             ),
             None,
         )
-        if addition:
-            source = Path(addition["source_path"])
-            retained = self.publication_directory(publication_id) / "collection-sources"
-            if source.suffix.lower() == ".pdf" and source.resolve().is_relative_to(
-                retained.resolve()
-            ):
-                return source
-        return pdf_sources(self.config.workspace, publication_id).get(section_id)
+        ir_path = self.publication_directory(publication_id) / "publication.json"
+        section = (
+            Section.model_validate_json(addition)
+            if addition
+            else retained_publication(ir_path).section(section_id)
+        )
+        return read_pdf_projection(section, source)
 
     def manuscript_cleanup(
         self, publication_id: str, section_id: str
     ) -> dict[str, tuple[str, str]]:
+        if projection := self._pdf_projection(publication_id, section_id):
+            return projection.cleanup
+        return self._non_pdf_cleanup(publication_id, section_id)
+
+    def _non_pdf_cleanup(self, publication_id: str, section_id: str) -> dict[str, tuple[str, str]]:
         addition = next(
             (
                 row
@@ -252,18 +286,18 @@ class ApplicationService:
             None,
         )
         if addition:
-            source = self.publication_pdf_source(publication_id, section_id)
-            return section_cleanup(
-                Section.model_validate_json(addition["section_json"]), pdf=source is not None
-            )
-        sources = pdf_sources(self.config.workspace, publication_id)
+            return section_cleanup(Section.model_validate_json(addition["section_json"]))
         ir_path = self.publication_directory(publication_id) / "publication.json"
-        return source_cleanup(ir_path, tuple(sorted(sources))).get(section_id, {})
+        return source_cleanup(ir_path).get(section_id, {})
 
     def _checked_manuscript(self, manuscript: NarrationManuscript) -> NarrationManuscript:
-        manuscript = narration_after_cleanup(
-            manuscript, self.manuscript_cleanup(manuscript.publication_id, manuscript.section_id)
-        )
+        projection = self._pdf_projection(manuscript.publication_id, manuscript.section_id)
+        if projection:
+            manuscript = projection.manuscript_with_tables(manuscript)
+            cleanup = projection.cleanup
+        else:
+            cleanup = self._non_pdf_cleanup(manuscript.publication_id, manuscript.section_id)
+        manuscript = narration_after_cleanup(manuscript, cleanup)
         if not any(entry.presenter_next_id for entry in manuscript.entries):
             return manuscript
         publication = self.load_publication(manuscript.publication_id)
@@ -363,6 +397,8 @@ class ApplicationService:
             manuscript = self._load_stored_manuscript(publication.id, section_id)
             if manuscript is None:
                 raise KeyError("Manuscript has not been prepared")
+            if projection := self._pdf_projection(publication.id, section_id):
+                manuscript = projection.manuscript_with_tables(manuscript)
             entry = next((item for item in manuscript.entries if item.id == entry_id), None)
             if entry is None:
                 raise KeyError(f"Unknown manuscript entry: {entry_id}")

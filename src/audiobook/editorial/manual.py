@@ -8,6 +8,17 @@ POLICY_VERSION = "manual-plos-0362515-v1"
 def initial_replacement(
     block: FigureBlock | TableBlock | PseudocodeBlock,
 ) -> EditorialReplacement | None:
+    if isinstance(block, TableBlock) and block.source.source_format == "pdf":
+        return EditorialReplacement(
+            id=f"manual-{block.id}",
+            source_block_id=block.id,
+            source_label=block.label,
+            text=f"See {block.label} in the source PDF.",
+            provenance="manual",
+            author="Audiobook Studio",
+            policy_version=POLICY_VERSION,
+            evidence=(block.original_identifier, block.caption),
+        )
     narrations = {
         "pone.0362515.g003": (
             "Figure 3 has two panels. On the left, travel speed is constant within each time "

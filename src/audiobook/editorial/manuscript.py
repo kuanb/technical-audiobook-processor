@@ -24,6 +24,17 @@ def _entry_id(block_id: str, entry_type: str) -> str:
     return f"entry-{hashlib.sha256(f'{block_id}:{entry_type}'.encode()).hexdigest()[:16]}"
 
 
+def replacement_entry(replacement: EditorialReplacement) -> ManuscriptEntry:
+    return ManuscriptEntry(
+        id=_entry_id(replacement.source_block_id, "replacement"),
+        entry_type="editorial_replacement",
+        source_block_id=replacement.source_block_id,
+        source_label=replacement.source_label,
+        replacement_id=replacement.id,
+        text=replacement.text,
+    )
+
+
 def _provider_replacement(
     block: FigureBlock | TableBlock | PseudocodeBlock | EquationBlock,
     provider: EditorialProvider,
@@ -122,16 +133,7 @@ def assemble_manuscript(
                 surrounding = "\n\n".join(text for text in (before[-1000:], after[:1000]) if text)
                 replacement = _provider_replacement(block, provider, detail, surrounding)
             replacements.append(replacement)
-            entries.append(
-                ManuscriptEntry(
-                    id=_entry_id(block.id, "replacement"),
-                    entry_type="editorial_replacement",
-                    source_block_id=block.id,
-                    source_label=replacement.source_label,
-                    replacement_id=replacement.id,
-                    text=replacement.text,
-                )
-            )
+            entries.append(replacement_entry(replacement))
             continue
         if isinstance(block, FootnoteBlock):
             entries.append(
