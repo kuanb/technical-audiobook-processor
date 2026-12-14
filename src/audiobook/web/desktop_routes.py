@@ -824,7 +824,9 @@ def desktop_routes(
         return FileResponse(path, media_type=FORMATS[output_format].media_type, filename=filename)
 
     @router.get("/books/{publication_id}/{book_id}/{filename}")
-    def book_file(publication_id: str, book_id: str, filename: str, download: bool = False):
+    def book_file(
+        request: Request, publication_id: str, book_id: str, filename: str, download: bool = False
+    ):
         publication, directory = book_directory(publication_id, book_id)
         audio = filename.endswith(".m4b")
         if not audio and filename not in MEDIA_TYPES:
@@ -841,6 +843,26 @@ def desktop_routes(
         path = (directory / filename).resolve()
         if path.parent != directory or not path.is_file():
             raise HTTPException(status_code=404, detail="Export not found")
+        if filename == "reference-guide.html" and not download:
+            try:
+                archive = path.read_text(encoding="utf-8")
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=404, detail="Chapter guide not found") from exc
+            # Use the saved guide so older exports keep their original timings and visuals.
+            _, body_tag, body = archive.partition("<body>")
+            content, script_tag, _ = body.partition("<script>")
+            query = urlencode({"publication_id": publication.id, "step": "export"})
+            return templates.TemplateResponse(
+                request,
+                "chapter_guide.html",
+                {
+                    "desktop_enabled": True,
+                    "state": service.state(),
+                    "publication": publication,
+                    "back_url": f"/?{query}#{book_id}",
+                    "guide_content": content if body_tag and script_tag else None,
+                },
+            )
         return FileResponse(
             path, media_type=MEDIA_TYPES[filename], filename=filename if download else None
         )

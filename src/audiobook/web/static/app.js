@@ -255,6 +255,17 @@ if (diagnosticReport) {
   });
 }
 
+const guide = document.querySelector("[data-chapter-guide]");
+if (guide) {
+  const narration = guide.querySelector("audio");
+  for (const cue of guide.querySelectorAll("button[data-seek]")) {
+    cue.addEventListener("click", () => {
+      narration.currentTime = Number(cue.dataset.seek) / 1000;
+      narration.play().catch(() => narration.focus());
+    });
+  }
+}
+
 for (const details of document.querySelectorAll("[data-chapter-jobs]")) {
   const key = `audiobook.chapterJobs.${details.dataset.chapterJobs}`;
   try {

@@ -312,6 +312,18 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop, monkeypatch)
     downloaded = client.get(f"{export}/audiobook.m4b?download=true")
     assert f"filename*=utf-8''{quote(filename)}" in downloaded.headers["content-disposition"]
     assert client.get(f"{export}/unrelated.m4b").status_code == 404
+    guide_path = f"{export}/reference-guide.html"
+    guide = client.get(guide_path)
+    assert guide.is_success and '<body class="studio-desktop"' in guide.text
+    assert "data-chapter-guide" in guide.text and "Back to export" in guide.text
+    assert (
+        f'href="/?publication_id={publication_id}&amp;step=export#{audio_path.parent.name}"'
+        in guide.text
+    )
+    assert '<a href="#chapter-2">Second</a>' in guide.text
+    assert 'data-seek="0"' in guide.text
+    archived = client.get(guide_path, params={"download": "true"})
+    assert archived.content == audio_path.with_name("reference-guide.html").read_bytes()
 
     # Two publications can have the same title while only one has a ready audiobook.
     client.post(
@@ -366,6 +378,12 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop, monkeypatch)
     new_job = next(j for j in service.store.list_jobs() if j["stage"] == "book")
     assert new_job["status"] == "completed" and new_job["id"] != job["id"]
     new_export = f"{base}/{Path(new_job['output_path']).parent.name}"
+    old_guide = client.get(guide_path)
+    new_guide = client.get(f"{new_export}/reference-guide.html")
+    assert f"step=export#{audio_path.parent.name}" in old_guide.text
+    assert '<a href="#chapter-2">Second</a>' in old_guide.text
+    assert f"step=export#{Path(new_job['output_path']).parent.name}" in new_guide.text
+    assert '<a href="#chapter-1">Second</a>' in new_guide.text
     assert [
         c["section_id"] for c in client.get(f"{new_export}/chapters.json").json()["chapters"]
     ] == [

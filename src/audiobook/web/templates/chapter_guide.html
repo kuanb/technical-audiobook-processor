@@ -1,0 +1,16 @@
+{% extends "studio_shell.html" %}
+{% set page_title = "Chapter guide" %}
+{% block workspace %}
+  <header class="toolbar">
+    <div class="breadcrumbs"><span>Chapter guide</span></div>
+    <a class="button secondary" href="{{ back_url }}"><span aria-hidden="true">←&nbsp;</span> Back to export</a>
+  </header>
+  <div class="desktop-content chapter-guide" data-chapter-guide>
+    {% if guide_content %}
+      {{ guide_content | safe }}
+    {% else %}
+      <h1>{{ publication.metadata.title }}</h1>
+      <a class="button secondary" href="?download=true">Download chapter guide</a>
+    {% endif %}
+  </div>
+{% endblock %}
