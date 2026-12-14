@@ -1,5 +1,5 @@
 {% extends "studio_shell.html" %}
-{% from "job_cards.html" import job_card with context %}
+{% from "job_cards.html" import job_group with context %}
 {% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details', 'chapter_order': 'Reorder chapters', 'sources': 'Manage sources'}[view] %}
 {% block workspace %}
   <header class="toolbar">
@@ -229,8 +229,8 @@
     {% else %}
       <section class="queue-group">
         <h2>In progress</h2>
-        {% for job in active_jobs %}
-          {{ job_card(job, queue=true) }}
+        {% for group in active_runs %}
+          {{ job_group(group, queue=true) }}
         {% else %}<p class="hint">No jobs in progress.</p>{% endfor %}
       </section>
       {% if import_failures %}
@@ -245,8 +245,8 @@
       {% endif %}
       <section class="queue-group">
         <h2>Recent jobs</h2>
-        {% for job in state.jobs | rejectattr('status', 'in', ['queued', 'running', 'paused']) %}
-          {{ job_card(job, queue=true) }}
+        {% for group in jobs_by_run | rejectattr('active') %}
+          {{ job_group(group, queue=true) }}
         {% else %}<p class="hint">Completed and failed jobs will appear here.</p>{% endfor %}
       </section>
     {% endif %}

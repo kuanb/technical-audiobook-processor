@@ -251,7 +251,41 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop, monkeypatch)
     assert "2 of 2 chapters prepared" in client.get(f"/?publication_id={publication_id}").text
     denied = client.post(f"{base}/render", data={"voice": "cloud", "run_limit": "1"})
     assert "Check the approval box" in denied.text
-    response = client.post(f"{base}/render", data={"voice": "local"})
+    independent_job = service.store.create_job(publication_id, "reading-02", "speech")
+    entered, resume = Event(), Event()
+    synthesize = MockSpeechProvider.synthesize
+
+    def slow_synthesis(provider, request):
+        entered.set()
+        assert resume.wait(10)
+        return synthesize(provider, request)
+
+    monkeypatch.setattr(MockSpeechProvider, "synthesize", slow_synthesis)
+    with ThreadPoolExecutor() as pool:
+        render = pool.submit(client.post, f"{base}/render", data={"voice": "local"})
+        try:
+            assert entered.wait(10)
+            jobs = client.get("/api/state").json()["jobs"]
+            parent = next(job for job in jobs if job["stage"] == "book")
+            chapter = next(job for job in jobs if job["parent_job_id"] == parent["id"])
+            assert parent["status"] == chapter["status"] == "running"
+            queue = client.get("/desktop/queue").text
+            _, group_start, group_content = queue.partition(f'data-book-run="{parent["id"]}"')
+            assert group_start
+            header, _, children = group_content.partition("<details")
+            assert "Est." not in header
+            assert " open>" in children.split("</summary>", 1)[0]
+            assert f'data-processing-job="{chapter["id"]}"' in children.split("</details>", 1)[0]
+            assert (
+                f'data-processing-job="{independent_job}"'
+                not in group_content.split("</section>", 1)[0]
+            )
+            assert f'data-processing-job="{independent_job}"' in queue
+            assert '<b class="count">2</b>' in queue
+        finally:
+            resume.set()
+        response = render.result(timeout=10)
+    service.store.update_job(independent_job, status="failed")
     assert response.status_code == 200
     assert "Continue to export" in response.text
     assert "Download M4B" in client.get(base).text
@@ -260,6 +294,12 @@ def test_desktop_collection_renders_a_local_chaptered_book(desktop, monkeypatch)
     audio_path = Path(job["output_path"])
     export = f"{base}/{audio_path.parent.name}"
     manifest = client.get(f"{export}/chapters.json").json()
+    chapter_ids = {chapter["render_job_id"] for chapter in manifest["chapters"]}
+    assert {
+        child["id"]
+        for child in service.store.list_jobs(limit=2, include_related=True)
+        if child["parent_job_id"] == job["id"]
+    } == chapter_ids
     filename = "Éast West Research.m4b"
     assert audio_path.name == manifest["audio_file"] == filename
     assert [chapter["section_id"] for chapter in manifest["chapters"]] == [

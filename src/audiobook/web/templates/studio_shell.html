@@ -1,4 +1,4 @@
-{% from "job_cards.html" import job_card with context %}
+{% from "job_cards.html" import job_group with context %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -10,6 +10,8 @@
   <script src="{{ url_for('static', path='/app.js') }}" defer></script>
 </head>
 {% set active_jobs = state.jobs | selectattr('status', 'in', ['queued', 'running', 'paused']) | list %}
+{% set jobs_by_run = processing_groups(state.jobs) %}
+{% set active_runs = jobs_by_run | selectattr('active') | list %}
 <body{% if desktop_enabled %} class="studio-desktop"{% endif %} data-job-signature="{% for job in state.jobs %}{{ job.id }}:{{ job.status }}:{{ job.updated_at }}{{ '|' if not loop.last }}{% endfor %}" data-job-active="{{ 'true' if active_jobs | selectattr('status', 'in', ['queued', 'running']) | list else 'false' }}">
   <div class="app-shell">
     <aside class="sidebar">
@@ -17,13 +19,13 @@
       {% if desktop_enabled %}
         <nav aria-label="Studio">
           <a class="nav-item{% if not view %} active{% endif %}" href="/"{% if not view %} aria-current="page"{% endif %}><span>▤</span> Library</a>
-          <a class="nav-item{% if view == 'queue' %} active{% endif %}" href="/desktop/queue"{% if view == 'queue' %} aria-current="page"{% endif %}><span>◷</span> Processing Queue{% if active_jobs %}<b class="count">{{ active_jobs | length }}</b>{% endif %}</a>
+          <a class="nav-item{% if view == 'queue' %} active{% endif %}" href="/desktop/queue"{% if view == 'queue' %} aria-current="page"{% endif %}><span>◷</span> Processing Queue{% if active_runs %}<b class="count">{{ active_runs | length }}</b>{% endif %}</a>
           <a class="nav-item{% if view == 'settings' %} active{% endif %}" href="/desktop/settings"{% if view == 'settings' %} aria-current="page"{% endif %}><span>⚙︎</span> Settings</a>
           <a class="nav-item new-book{% if view == 'new' %} active{% endif %}" href="/desktop/new"{% if view == 'new' %} aria-current="page"{% endif %}><span>＋</span> New book</a>
         </nav>
       {% else %}
         <button class="nav-item active" data-panel="library"><span>▤</span> Library</button>
-        <button class="nav-item" data-panel="queue"><span>◷</span> Processing Queue{% if active_jobs %}<b class="count">{{ active_jobs | length }}</b>{% endif %}</button>
+        <button class="nav-item" data-panel="queue"><span>◷</span> Processing Queue{% if active_runs %}<b class="count">{{ active_runs | length }}</b>{% endif %}</button>
         <button class="nav-item" data-panel="settings"><span>⚙︎</span> Settings</button>
       {% endif %}
 
@@ -57,8 +59,8 @@
       {% if view != 'queue' %}
       <section id="queue-panel">
         <div class="inspector-heading"><h2>Processing</h2><span class="live-dot"></span></div>
-        {% for job in state.jobs[:8] %}
-          {{ job_card(job) }}
+        {% for group in jobs_by_run[:8] %}
+          {{ job_group(group) }}
         {% else %}<p class="empty-side">No processing activity yet.</p>{% endfor %}
       </section>
       {% endif %}

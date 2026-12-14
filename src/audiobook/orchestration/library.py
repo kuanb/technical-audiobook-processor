@@ -71,7 +71,7 @@ def recover_interrupted_books(service: ApplicationService) -> None:
                 if_status=("queued", "running"),
                 status="failed",
                 message="Audiobook generation interrupted",
-                error="Generate the audiobook again to reuse any retained speech clips.",
+                error="Choose the same voice and generate again to reuse the saved speech clips.",
             )
 
 
@@ -120,7 +120,9 @@ def _render_book(
                     tuple(clip.chunk.id for clip in plan.clips),
                 )
             if render_id is None:
-                _, render_id = service.synthesize(publication_id, section.id, live=live)
+                _, render_id = service.synthesize(
+                    publication_id, section.id, live=live, parent_job_id=job_id
+                )
             renders.append(render_id)
         store.update_job(job_id, progress=0.95, message="Packaging the chaptered M4B")
         phase = "Packaging the chaptered M4B"

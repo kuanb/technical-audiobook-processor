@@ -118,6 +118,11 @@ class StateStore:
                 connection.execute(
                     "ALTER TABLE jobs ADD COLUMN actual_cost_known INTEGER NOT NULL DEFAULT 1"
                 )
+            if "parent_job_id" not in columns:
+                connection.execute(
+                    "ALTER TABLE jobs ADD COLUMN parent_job_id TEXT REFERENCES jobs(id)"
+                )
+            connection.execute("CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_job_id)")
             publications = {
                 column["name"] for column in connection.execute("PRAGMA table_info(publications)")
             }
@@ -312,6 +317,7 @@ class StateStore:
         *,
         provider_id: str | None = None,
         voice_name: str | None = None,
+        parent_job_id: str | None = None,
     ) -> str:
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         now = _now()
@@ -322,6 +328,16 @@ class StateStore:
             ).fetchone()
             if not available:
                 raise ValueError("This publication is no longer in the Library.")
+            if parent_job_id is not None:
+                parent = connection.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND publication_id = ? "
+                    "AND stage = 'book' AND status = 'running'",
+                    (parent_job_id, publication_id),
+                ).fetchone()
+                if stage != "speech" or section_id is None or parent is None:
+                    raise ValueError(
+                        "A chapter job must belong to a running audiobook for this publication."
+                    )
             if stage == "book":
                 active = connection.execute(
                     """SELECT 1 FROM jobs WHERE publication_id = ? AND stage = 'book'
@@ -333,8 +349,8 @@ class StateStore:
             connection.execute(
                 """INSERT INTO jobs(
                     id,publication_id,section_id,stage,status,progress,message,created_at,
-                    updated_at,provider_id,voice_name
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    updated_at,provider_id,voice_name,parent_job_id
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     job_id,
                     publication_id,
@@ -347,6 +363,7 @@ class StateStore:
                     now,
                     provider_id,
                     voice_name,
+                    parent_job_id,
                 ),
             )
         return job_id
@@ -461,18 +478,35 @@ class StateStore:
             job["actual_cost_usd"] = None
         return job
 
-    def list_jobs(self, limit: int = 30) -> list[dict]:
+    def list_jobs(self, limit: int = 30, *, include_related: bool = False) -> list[dict]:
         with self.connect() as connection:
-            rows = connection.execute(
-                """WITH visible AS (
+            visible = """WITH visible AS (
                     SELECT jobs.* FROM jobs JOIN publications ON publications.id = jobs.publication_id
                     WHERE publications.removed_at IS NULL
+                )"""
+            if include_related:
+                query = (
+                    visible
+                    + """, recent_roots AS (
+                    SELECT id FROM visible WHERE parent_job_id IS NULL ORDER BY updated_at DESC LIMIT ?
+                ), roots AS (
+                    SELECT id FROM recent_roots
+                    UNION
+                    SELECT COALESCE(parent_job_id, id) FROM visible
+                    WHERE status IN ('queued', 'running', 'paused')
                 )
+                SELECT * FROM visible WHERE COALESCE(parent_job_id, id) IN (SELECT id FROM roots)
+                ORDER BY updated_at DESC"""
+                )
+            else:
+                query = (
+                    visible
+                    + """
                 SELECT * FROM visible WHERE status IN ('queued', 'running', 'paused')
                 OR id IN (SELECT id FROM visible ORDER BY updated_at DESC LIMIT ?)
-                ORDER BY updated_at DESC""",
-                (limit,),
-            ).fetchall()
+                ORDER BY updated_at DESC"""
+                )
+            rows = connection.execute(query, (limit,)).fetchall()
         jobs = [dict(row) for row in rows]
         for job in jobs:
             if not job["actual_cost_known"]:

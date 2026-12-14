@@ -439,14 +439,19 @@ class ApplicationService:
         )
 
     def synthesize(
-        self, publication_id: str, section_id: str, *, live: bool = False
+        self,
+        publication_id: str,
+        section_id: str,
+        *,
+        live: bool = False,
+        parent_job_id: str | None = None,
     ) -> tuple[Path, str]:
         self._require_speech_approval(live)
         publication = self.load_publication(publication_id)
         section = publication.section(section_id)
         section_dir = self.publication_directory(publication.id) / "sections" / section.id
         with section_render_lock(section_dir):
-            return self._synthesize_section(publication, section)
+            return self._synthesize_section(publication, section, parent_job_id=parent_job_id)
 
     def _require_speech_approval(self, live: bool) -> None:
         capabilities = self.providers.speech.capabilities
@@ -462,7 +467,12 @@ class ApplicationService:
             )
 
     def _synthesize_section(
-        self, publication: Publication, section: Section, *, job_id: str | None = None
+        self,
+        publication: Publication,
+        section: Section,
+        *,
+        job_id: str | None = None,
+        parent_job_id: str | None = None,
     ) -> tuple[Path, str]:
         capabilities = self.providers.speech.capabilities
         manuscript = self.load_manuscript(publication.id, section.id)
@@ -481,9 +491,16 @@ class ApplicationService:
                     self.config.providers.max_external_cost_usd,
                 ) as reservation:
                     return self._render_speech(
-                        publication, manuscript, plan, reservation, job_id=job_id
+                        publication,
+                        manuscript,
+                        plan,
+                        reservation,
+                        job_id=job_id,
+                        parent_job_id=parent_job_id,
                     )
-        return self._render_speech(publication, manuscript, plan, job_id=job_id)
+        return self._render_speech(
+            publication, manuscript, plan, job_id=job_id, parent_job_id=parent_job_id
+        )
 
     def _render_speech(
         self,
@@ -493,6 +510,7 @@ class ApplicationService:
         reservation: SpeechReservation | None = None,
         *,
         job_id: str | None = None,
+        parent_job_id: str | None = None,
     ) -> tuple[Path, str]:
         speech = self.providers.speech
         capabilities = speech.capabilities
@@ -502,6 +520,7 @@ class ApplicationService:
             "speech",
             provider_id=capabilities.provider_id,
             voice_name=self.config.voice,
+            parent_job_id=parent_job_id,
         )
         diagnostic_context: dict[str, str | int] = {"Phase": "Planning speech"}
         try:
@@ -761,7 +780,7 @@ class ApplicationService:
                     break
         return {
             "publications": self.list_publications(),
-            "jobs": self.store.list_jobs(),
+            "jobs": self.store.list_jobs(include_related=True),
             "activity": activity,
             "providers": {
                 "editorial": self.providers.editorial.capabilities.model_dump(),

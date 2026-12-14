@@ -189,13 +189,20 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .field-grid label { margin: 0; }
 .queue-group + .queue-group { margin-top: 26px; }
-.queue-card.job-card {
+.queue-card {
   border: 1px solid var(--line); background: var(--surface-soft); border-radius: 9px; padding: 14px;
   margin: 8px 0;
 }
 .queue-card .job-top a { display: block; width: fit-content; color: inherit; margin: 3px 0; }
 .queue-card .job-top > div { min-width: 0; overflow-wrap: anywhere; }
 .queue-card .job-top > b { white-space: nowrap; }
+.book-run:not(.queue-card) { border-bottom: 1px solid var(--line); }
+.book-run > .job-card { border-bottom: 0; }
+.book-run-chapters {
+  border-left: 2px solid var(--line); margin: 0 0 8px 12px; padding-left: 12px;
+}
+.book-run-chapters summary { color: var(--muted); cursor: pointer; font-weight: 600; }
+.book-run-chapters .job-card:last-child { border-bottom: 0; }
 .job-details { display: inline-block; margin-top: 6px; color: var(--accent); }
 .diagnostic-report textarea { font-family: ui-monospace, monospace; }
 
