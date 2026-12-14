@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from audiobook.domain.models import FigureBlock, PseudocodeBlock, TableBlock
 from audiobook.domain.titles import MAX_TITLE_LENGTH
@@ -286,11 +287,27 @@ def create_app(
         return _studio_redirect(publication_id=publication_id, section_id=section_id)
 
     @app.post("/publications/{publication_id}/sections/{section_id}/entries/{entry_id}")
-    def update_entry(publication_id: str, section_id: str, entry_id: str, text: str = Form(...)):
-        service.update_entry(publication_id, section_id, entry_id, text)
-        return RedirectResponse(
-            f"/?publication_id={publication_id}&section_id={section_id}", status_code=303
-        )
+    async def update_entry(publication_id: str, section_id: str, entry_id: str, request: Request):
+        async with request.form() as form:
+            action = form.get("action", "save")
+            text = "" if action == "remove" else form.get("text")
+        if action not in ("save", "remove") or not isinstance(text, str):
+            return _studio_redirect(
+                publication_id=publication_id,
+                section_id=section_id,
+                error="Narration text is missing.",
+            )
+        try:
+            await run_in_threadpool(
+                service.update_entry, publication_id, section_id, entry_id, text
+            )
+        except KeyError:
+            return _studio_redirect(
+                publication_id=publication_id,
+                section_id=section_id,
+                error="This narration block is no longer available.",
+            )
+        return _studio_redirect(publication_id=publication_id, section_id=section_id)
 
     def job_redirect(return_to: str, **parameters) -> RedirectResponse:
         if desktop_enabled and return_to == "queue":

@@ -202,7 +202,7 @@
               <div class="pane-heading"><div><span class="pane-icon">◉</span><strong>Narration manuscript</strong></div><small>{% if manuscript %}Editable{% else %}Not prepared{% endif %}</small></div>
               <div class="pane-scroll manuscript-list">
                 {% if manuscript %}
-                  {% for entry in manuscript.entries %}
+                  {% for entry in manuscript.entries if entry.text.strip() %}
                     {% set replacement = replacements.get(entry.replacement_id) %}
                     <article class="manuscript-entry {% if entry.entry_type == 'editorial_replacement' %}replacement{% endif %}">
                       <div class="entry-meta">
@@ -212,9 +212,16 @@
                       {% if replacement and replacement.uncertainty %}<small class="source-location">{{ replacement.uncertainty }}</small>{% endif %}
                       <form action="/publications/{{ publication.id }}/sections/{{ section.id }}/entries/{{ entry.id }}" method="post">
                         <textarea name="text" rows="{{ 3 if entry.text | length < 320 else 6 }}" spellcheck="true" aria-label="Narration text">{{ entry.text }}</textarea>
-                        <div class="entry-actions">{% if entry.edited and entry.replacement_id %}<span>Edited locally</span>{% endif %}<span>{{ entry.text | length }} characters</span><button class="text-button">Save</button></div>
+                        <div class="entry-actions">
+                          {% if entry.edited and entry.replacement_id %}<span>Edited locally</span>{% endif %}
+                          <span>{{ entry.text | length }} characters</span>
+                          <button class="text-button">Save</button>
+                          <button class="text-button danger" name="action" value="remove" aria-label="Remove block {{ entry.source_block_id }} from narration">Remove block</button>
+                        </div>
                       </form>
                     </article>
+                  {% else %}
+                    <div class="empty-pane"><strong>No narration in this section</strong></div>
                   {% endfor %}
                 {% else %}
                   <div class="empty-pane"><strong>No manuscript yet</strong><p>Prepare this section to merge immutable prose with source-grounded visual narration.</p></div>

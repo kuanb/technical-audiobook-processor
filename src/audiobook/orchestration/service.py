@@ -406,9 +406,11 @@ class ApplicationService:
             current = next((item for item in checked.entries if item.id == entry_id), None)
             if current is None:
                 raise KeyError(f"Unknown manuscript entry: {entry_id}")
-            if text.strip() == current.text:
+            text = text.strip()
+            if text == current.text:
                 return checked
-            entry.text = text.strip()
+            # A saved blank edit keeps the omission when the manuscript is prepared again.
+            entry.text = text
             entry.edited = True
             if entry.replacement_id:
                 replacement = next(
@@ -420,7 +422,12 @@ class ApplicationService:
                     replacement.provenance = "user"
                     replacement.author = "local user"
             self.save_manuscript(manuscript)
-        self.store.add_activity(publication_id, "info", f"Saved narration edit for {entry_id}")
+        message = (
+            f"Saved narration edit for {entry_id}"
+            if text
+            else f"Removed narration block {entry.source_block_id}"
+        )
+        self.store.add_activity(publication_id, "info", message)
         return self._checked_manuscript(manuscript)
 
     def plan_synthesis(self, publication_id: str, section_id: str) -> SectionSpeechPlan:
