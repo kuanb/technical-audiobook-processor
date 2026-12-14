@@ -119,7 +119,7 @@
       {% if saved %}<p class="form-status" role="status">{{ saved }}</p>{% endif %}
       <ul class="chapter-order">
         {% for source in sources %}
-          <li>
+          <li{% if not source.included %} class="collection-source-removed"{% endif %}>
             <div class="chapter-order-row">
               <div class="collection-source-details">
                 <strong>{{ source.title }}</strong>
