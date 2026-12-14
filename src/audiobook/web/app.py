@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 from contextlib import asynccontextmanager
+from functools import partial
 from hmac import compare_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +28,7 @@ from audiobook.web.desktop_routes import (
     desktop_routes,
 )
 from audiobook.web.desktop_settings import DesktopSettings
+from audiobook.web.processing import processing_groups
 
 
 def _verified_render_path(export_dir: Path, output_path: str) -> Path | None:
@@ -52,6 +54,7 @@ def create_app(
 ) -> FastAPI:
     package_dir = Path(__file__).parent
     templates = Jinja2Templates(directory=package_dir / "templates")
+    templates.env.globals["processing_groups"] = partial(processing_groups, service)
     desktop_settings = (
         DesktopSettings(service.config.workspace, keychain) if desktop_token and keychain else None
     )

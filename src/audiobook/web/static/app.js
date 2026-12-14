@@ -255,6 +255,30 @@ if (diagnosticReport) {
   });
 }
 
+const guide = document.querySelector("[data-chapter-guide]");
+if (guide) {
+  const narration = guide.querySelector("audio");
+  for (const cue of guide.querySelectorAll("button[data-seek]")) {
+    cue.addEventListener("click", () => {
+      narration.currentTime = Number(cue.dataset.seek) / 1000;
+      narration.play().catch(() => narration.focus());
+    });
+  }
+}
+
+for (const details of document.querySelectorAll("[data-chapter-jobs]")) {
+  const key = `audiobook.chapterJobs.${details.dataset.chapterJobs}`;
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (saved !== null) details.open = saved === "open";
+    details.querySelector("summary").addEventListener("click", () => {
+      sessionStorage.setItem(key, details.open ? "closed" : "open");
+    });
+  } catch {
+    // The click still toggles the group when storage is unavailable.
+  }
+}
+
 if (!diagnosticReport && document.body.dataset.jobActive === "true") {
   const initialJobSignature = document.body.dataset.jobSignature;
   const fields = [...document.querySelectorAll(

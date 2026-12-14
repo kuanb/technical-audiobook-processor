@@ -1,12 +1,32 @@
 {% from "player_controls.html" import speech_model %}
-{% macro job_card(job, queue=false) %}
+{% macro job_group(group, queue=false) %}
+  {% if group.job.stage == 'book' %}
+    <section class="book-run{% if queue %} queue-card{% endif %}" data-book-run="{{ group.job.id }}">
+      {{ job_card(group.job, queue, nested=true) }}
+      {% if group.chapters %}
+        <details class="book-run-chapters" data-chapter-jobs="{{ group.job.id }}"{% if queue and group.active %} open{% endif %}>
+          <summary>{{ group.chapters | length }} chapter {{ 'job' if group.chapters | length == 1 else 'jobs' }}</summary>
+          {% for chapter in group.chapters %}
+            {{ job_card(chapter, queue, nested=true) }}
+          {% endfor %}
+        </details>
+      {% endif %}
+    </section>
+  {% else %}
+    {{ job_card(group.job, queue) }}
+  {% endif %}
+{% endmacro %}
+
+{% macro job_card(job, queue=false, nested=false) %}
   {% set local_speech = job.stage == 'speech' and state.providers.speech.local and job.provider_id in [none, state.providers.speech.provider_id] %}
-  <article class="job-card{% if queue %} queue-card{% endif %}">
+  <article class="job-card{% if queue and not nested %} queue-card{% endif %}" data-processing-job="{{ job.id }}">
     <div class="job-top">
       <span class="job-icon {{ job.status }}" aria-hidden="true">{{ '✓' if job.status == 'completed' else '!' if job.status == 'failed' else '◷' }}</span>
       <div>
         <strong>{{ {'book': 'Audiobook generation', 'editorial': 'Manuscript preparation', 'speech': 'Chapter audio'}.get(job.stage, job.stage | title) if queue else job.stage | title }}</strong>
-        {% if queue or (desktop_enabled and job.stage == 'book') %}
+        {% if nested and job.stage == 'speech' %}
+          {% if job.chapter_title %}<a class="job-publication" href="/?publication_id={{ job.publication_id | urlencode }}&amp;section_id={{ job.section_id | urlencode }}&amp;step=audio&amp;scope=chapter">{{ job.chapter_title }}</a>{% endif %}
+        {% elif queue or (desktop_enabled and job.stage == 'book') %}
           {% set item = state.publications | selectattr('id', 'equalto', job.publication_id) | first | default(none) %}
           {% if item %}<a class="job-publication" href="/?publication_id={{ item.id | urlencode }}{% if job.section_id %}&amp;section_id={{ job.section_id | urlencode }}{% endif %}{% if job.stage in ['book', 'speech'] %}&amp;step={{ 'export' if job.stage == 'book' and job.status == 'completed' else 'audio' }}{% if job.stage == 'speech' %}&amp;scope=chapter{% endif %}{% endif %}">{{ item.title }}</a>{% endif %}
         {% endif %}
@@ -15,7 +35,7 @@
       <b>{{ job.status | capitalize if queue else '' }} {{ (job.progress * 100) | int }}%</b>
     </div>
     <div class="progress"><i style="width: {{ job.progress * 100 }}%"></i></div>
-    <div class="job-foot">
+    {% if job.stage != 'book' %}<div class="job-foot">
       <span>Est. ${{ '%.4f' | format(job.estimated_cost_usd) }} · {% if job.actual_cost_usd is none %}Actual from cloud billing{% else %}Actual ${{ '%.4f' | format(job.actual_cost_usd) }}{% endif %}</span>
       {% if local_speech and job.status in ['queued', 'running'] and not job.paused %}
         <form action="/jobs/{{ job.id }}/pause" method="post">{% if queue %}<input type="hidden" name="return_to" value="queue">{% endif %}<button>Pause</button></form>
@@ -26,7 +46,7 @@
       {% if job.status == 'failed' and (local_speech or job.stage == 'editorial') %}
         <form action="/jobs/{{ job.id }}/retry" method="post">{% if queue %}<input type="hidden" name="return_to" value="queue">{% endif %}<button>Retry</button></form>
       {% endif %}
-    </div>
+    </div>{% endif %}
     {% if job.error %}<p class="job-error">{{ job.error }}</p>{% endif %}
     {% if desktop_enabled and job.status == 'failed' %}<a class="job-details" href="/desktop/diagnostics/{{ job.id }}">Error details</a>{% endif %}
   </article>

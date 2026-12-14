@@ -189,13 +189,44 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .field-grid label { margin: 0; }
 .queue-group + .queue-group { margin-top: 26px; }
-.queue-card.job-card {
+.queue-card {
   border: 1px solid var(--line); background: var(--surface-soft); border-radius: 9px; padding: 14px;
   margin: 8px 0;
 }
 .queue-card .job-top a { display: block; width: fit-content; color: inherit; margin: 3px 0; }
 .queue-card .job-top > div { min-width: 0; overflow-wrap: anywhere; }
 .queue-card .job-top > b { white-space: nowrap; }
+.book-run:not(.queue-card) { border-bottom: 1px solid var(--line); }
+.book-run > .job-card { border-bottom: 0; }
+.book-run-chapters {
+  border-left: 2px solid var(--line); margin: 0 0 8px 12px; padding-left: 12px;
+}
+.book-run-chapters summary { color: var(--muted); cursor: pointer; font-weight: 600; }
+.book-run-chapters .job-card:last-child { border-bottom: 0; }
+.chapter-guide { max-width: 980px; overflow-wrap: anywhere; }
+.chapter-guide h1 {
+  font-family: ui-serif, Georgia, serif; font-size: 26px; line-height: 1.2; margin: 0 0 18px;
+}
+.chapter-guide audio { display: block; width: 100%; height: 34px; }
+.chapter-guide a { color: var(--accent); }
+.chapter-guide a.button { color: var(--text); }
+.chapter-guide nav, .chapter-guide article {
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft);
+  padding: 12px 16px; margin: 12px 0;
+}
+.chapter-guide nav ol { margin: 0; padding-inline-start: 24px; }
+.chapter-guide nav li { padding: 7px 0; }
+.chapter-guide button[data-seek] {
+  margin: 4px 0; padding: 5px 9px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+}
+.chapter-guide nav button[data-seek] { margin-inline-start: 7px; }
+.chapter-guide section[id] { scroll-margin-top: 64px; margin-top: 22px; }
+.chapter-guide article h2 { font-size: 17px; margin: 6px 0 12px; }
+.chapter-guide article small { display: block; color: var(--muted); margin: 8px 0; }
+.chapter-guide img { max-width: 100%; height: auto; }
+.chapter-guide table { width: 100%; border-collapse: collapse; }
+.chapter-guide td { padding: 6px; border: 1px solid var(--line); }
 .job-details { display: inline-block; margin-top: 6px; color: var(--accent); }
 .diagnostic-report textarea { font-family: ui-monospace, monospace; }
 
