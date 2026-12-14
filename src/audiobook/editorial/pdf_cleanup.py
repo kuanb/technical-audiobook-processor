@@ -6,6 +6,7 @@ import re
 from collections import Counter
 
 from audiobook.editorial.end_matter import trim_end_matter
+from audiobook.editorial.pdf_issue import strip_issue_footer
 
 OXFORD_NOTICE = "printed from oxford scholarship online"
 OXFORD_DATE = re.compile(r"\bSubscriber:[^;\n]+;\s*date:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4}\s*$", re.I)
@@ -137,21 +138,33 @@ def _numbered_margin(lines: list[str]) -> tuple[str, int]:
     return "", 0
 
 
-def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+def clean_pdf_pages(
+    pages: tuple[tuple[str, ...], ...],
+    *,
+    article_pages: range | None = None,
+) -> tuple[tuple[str, ...], ...]:
     """Clean each extracted paragraph in place, using empty strings for omissions."""
     paged_lines = tuple(
         tuple([line.strip() for line in raw.splitlines() if line.strip()] for raw in page)
         for page in pages
     )
+    reading = (
+        paged_lines
+        if article_pages is None
+        else paged_lines[article_pages.start : article_pages.stop]
+    )
     margins = Counter(
         head
-        for page in paged_lines[1:]
+        for page in reading[1:]
         for head in {_numbered_margin(lines)[0] for lines in page if lines}
         if head
     )
 
     result = []
     for page_index, page in enumerate(paged_lines):
+        if article_pages is not None and page_index not in article_pages:
+            result.append([[] for _ in page])
+            continue
         cleaned = []
         flat = " ".join(" ".join(line for lines in page for line in lines).casefold().split())
         jstor_cover = (
@@ -165,6 +178,11 @@ def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...]
             if jstor_cover:
                 lines = []
             elif lines:
+                if article_pages is not None:
+                    lines = strip_issue_footer(lines)
+                if not lines:
+                    cleaned.append([])
+                    continue
                 head, length = _numbered_margin(lines)
                 if margins[head] >= 2:
                     lines = lines[length:]
@@ -180,5 +198,7 @@ def clean_pdf_pages(pages: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...]
             cleaned.append(lines)
         result.append(cleaned)
 
-    trim_end_matter(result)
+    trim_end_matter(
+        result if article_pages is None else result[article_pages.start : article_pages.stop]
+    )
     return tuple(tuple(" ".join(" ".join(lines).split()) for lines in page) for page in result)

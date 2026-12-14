@@ -14,11 +14,11 @@ from uuid import uuid4
 
 from audiobook.domain.models import ParagraphBlock, Publication
 from audiobook.domain.titles import pdf_reading_title
-from audiobook.editorial.pdf_cleanup import clean_pdf_pages
 from audiobook.ingestion import ingest
 from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
 from audiobook.orchestration.learning import draft_learning_module
 from audiobook.orchestration.library import narrated_sections
+from audiobook.orchestration.pdf_manuscript import pdf_draft_pages
 from audiobook.orchestration.service import ApplicationService, _file_lock, _write_atomic
 from audiobook.orchestration.spending import SpeechBudget
 from audiobook.packaging.anthology import (
@@ -148,12 +148,12 @@ def _summaries(
     provider: DraftProvider,
     budget: SpeechBudget,
     run_limit: float,
+    *,
+    source_dir: Path,
 ) -> tuple[Reading, ...]:
     requests = []
     for reading in readings:
-        pages = tuple(part.paragraphs for part in reading.parts)
-        if reading.evidence_file and Path(reading.evidence_file).suffix.lower() == ".pdf":
-            pages = clean_pdf_pages(pages)
+        pages = pdf_draft_pages(reading, source_dir)
         requests.append(
             DraftRequest(
                 request_id=uuid4().hex,
@@ -266,12 +266,20 @@ def create_project(
     learning_order = None
     if edition == "learning" and learning_provider is not None and budget is not None:
         manifest = draft_learning_module(
-            manifest, brief, choose_learning_order, learning_provider, budget, max_draft_cost
+            manifest,
+            brief,
+            choose_learning_order,
+            learning_provider,
+            budget,
+            max_draft_cost,
+            source_dir=directory,
         )
         source_ids = {reading.id for reading in readings}
         learning_order = [reading.id for reading in manifest.readings if reading.id in source_ids]
     if edition in {"summary", "both"} and draft_provider is not None and budget is not None:
-        draft_readings = _summaries(readings, brief, draft_provider, budget, max_draft_cost)
+        draft_readings = _summaries(
+            readings, brief, draft_provider, budget, max_draft_cost, source_dir=directory
+        )
         summary_manifest = manifest.model_copy(
             update={"title": title + SUMMARY_SUFFIX, "readings": draft_readings}
         )
@@ -309,7 +317,11 @@ def create_project(
                 "publication_id": first.id,
                 "original_id": original.id if original else None,
                 "summary_id": summary.id if summary else None,
-                **({"learning_order": learning_order} if learning_order is not None else {}),
+                **(
+                    {"learning_order": learning_order, "learning_article_scoped": True}
+                    if learning_order is not None
+                    else {}
+                ),
                 "sources": [path.relative_to(directory).as_posix() for path in originals],
                 "title": title,
                 "brief": brief,

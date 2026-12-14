@@ -248,7 +248,7 @@ class ApplicationService:
         additions = self.store.collection_sources(publication_id)
         return self._publication_pdf_sources(publication_id, additions).get(section_id)
 
-    def _pdf_projection(self, publication_id: str, section_id: str) -> PDFReadingProjection | None:
+    def pdf_projection(self, publication_id: str, section_id: str) -> PDFReadingProjection | None:
         additions = self.store.collection_sources(publication_id)
         source = self._publication_pdf_sources(publication_id, additions).get(section_id)
         if source is None:
@@ -269,13 +269,6 @@ class ApplicationService:
         )
         return read_pdf_projection(section, source)
 
-    def manuscript_cleanup(
-        self, publication_id: str, section_id: str
-    ) -> dict[str, tuple[str, str]]:
-        if projection := self._pdf_projection(publication_id, section_id):
-            return projection.cleanup
-        return self._non_pdf_cleanup(publication_id, section_id)
-
     def _non_pdf_cleanup(self, publication_id: str, section_id: str) -> dict[str, tuple[str, str]]:
         addition = next(
             (
@@ -291,7 +284,7 @@ class ApplicationService:
         return source_cleanup(ir_path).get(section_id, {})
 
     def _checked_manuscript(self, manuscript: NarrationManuscript) -> NarrationManuscript:
-        projection = self._pdf_projection(manuscript.publication_id, manuscript.section_id)
+        projection = self.pdf_projection(manuscript.publication_id, manuscript.section_id)
         if projection:
             manuscript = projection.manuscript_with_tables(manuscript)
             cleanup = projection.cleanup
@@ -397,7 +390,7 @@ class ApplicationService:
             manuscript = self._load_stored_manuscript(publication.id, section_id)
             if manuscript is None:
                 raise KeyError("Manuscript has not been prepared")
-            if projection := self._pdf_projection(publication.id, section_id):
+            if projection := self.pdf_projection(publication.id, section_id):
                 manuscript = projection.manuscript_with_tables(manuscript)
             entry = next((item for item in manuscript.entries if item.id == entry_id), None)
             if entry is None:

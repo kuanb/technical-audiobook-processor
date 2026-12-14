@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Set
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
@@ -24,7 +25,10 @@ from audiobook.editorial.end_matter import end_matter_heading, terminal_section_
 from audiobook.editorial.manual import initial_replacement
 from audiobook.editorial.manuscript import replacement_entry
 from audiobook.editorial.pdf_cleanup import clean_pdf_pages
+from audiobook.editorial.pdf_issue import issue_article_pages
+from audiobook.ingestion.pdf_notes import issue_footnote_indices
 from audiobook.ingestion.pdf_tables import PDFTable, extract_pdf_tables
+from audiobook.packaging.anthology import Reading
 
 
 def pdf_sources(workspace: Path, publication_id: str) -> dict[str, Path]:
@@ -63,6 +67,45 @@ def source_cleanup(ir_path: Path) -> dict[str, dict[str, tuple[str, str]]]:
 
 def _extracted_text(block: ParagraphBlock) -> str:
     return "".join(ET.fromstring(block.raw_xml).itertext()) if block.raw_xml else block.text
+
+
+def pdf_draft_pages(reading: Reading, source_dir: Path) -> tuple[tuple[str, ...], ...]:
+    pages = tuple(part.paragraphs for part in reading.parts)
+    if not reading.evidence_file or Path(reading.evidence_file).suffix.lower() != ".pdf":
+        return pages
+    source = source_dir / reading.evidence_file
+    article = issue_article_pages(pages, source.name)
+    if article is None:
+        return clean_pdf_pages(pages)
+    selected = {}
+    numbers = {}
+    for index in article:
+        heading = reading.parts[index].heading or ""
+        if match := re.fullmatch(r"Page (\d+)", heading):
+            numbers[index] = int(match[1])
+            selected[numbers[index]] = tuple(
+                line for part in pages[index] for line in part.splitlines()
+            )
+    notes = issue_footnote_indices(source, selected)
+    filtered = tuple(
+        _omit_footnotes(page, notes.get(numbers.get(index, 0), frozenset()))
+        for index, page in enumerate(pages)
+    )
+    return clean_pdf_pages(filtered, article_pages=article)
+
+
+def _omit_footnotes(parts: tuple[str, ...], note_indices: Set[int]) -> tuple[str, ...]:
+    if not note_indices:
+        return parts
+    next_line = 0
+    kept = []
+    for part in parts:
+        lines = part.splitlines()
+        kept.append(
+            "\n".join(line for i, line in enumerate(lines, next_line) if i not in note_indices)
+        )
+        next_line += len(lines)
+    return tuple(kept)
 
 
 def section_cleanup(section: Section, *, omit: bool = False) -> dict[str, tuple[str, str]]:
@@ -104,6 +147,7 @@ def section_cleanup(section: Section, *, omit: bool = False) -> dict[str, tuple[
 class PDFReadingProjection:
     cleanup: dict[str, tuple[str, str]]
     tables: tuple[tuple[str, TableBlock], ...]
+    article_pdf_pages: tuple[int, int] | None
 
     def section_with_tables(self, section: Section) -> Section:
         tables_by_anchor: dict[str, list[TableBlock]] = {}
@@ -163,10 +207,14 @@ def _pdf_projection(
         number: tuple(line for _, paragraph in parts for line in paragraph)
         for number, parts in lines.items()
     }
-    removed = {page: set() for page in pages}
+    article = issue_article_pages(tuple(flat.values()), source.name)
+    numbers = tuple(pages)
+    kept = flat if article is None else {numbers[i]: flat[numbers[i]] for i in article}
+    notes = issue_footnote_indices(source, kept) if article is not None and source_mtime else {}
+    removed = {page: set(notes.get(page, ())) for page in pages}
     tables = []
-    if source_mtime is not None and flat:
-        for table in _source_tables(source, flat):
+    if source_mtime is not None and kept:
+        for table in _source_tables(source, kept):
             first = table.spans[0]
             block_by_line = [block for block, paragraph in lines[first.page] for _ in paragraph]
             anchor = block_by_line[first.start_line]
@@ -218,14 +266,15 @@ def _pdf_projection(
             )
             offset += len(paragraph)
         filtered.append(tuple(page_text))
-    cleaned = clean_pdf_pages(tuple(filtered))
+    cleaned = clean_pdf_pages(tuple(filtered), article_pages=article)
     cleanup = {
         block.id: (block.text, text)
         for page, cleaned_page in zip(pages.values(), cleaned, strict=True)
         for block, text in zip(page, cleaned_page, strict=True)
         if text != block.text
     }
-    return PDFReadingProjection(cleanup, tuple(tables))
+    article_pdf_pages = (numbers[article.start], numbers[article.stop - 1]) if article else None
+    return PDFReadingProjection(cleanup, tuple(tables), article_pdf_pages)
 
 
 def _source_tables(source: Path, flat: dict[int, tuple[str, ...]]) -> tuple[PDFTable, ...]:
