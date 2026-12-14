@@ -33,12 +33,12 @@ tar -xf ffmpeg-8.1.2.tar.xz
   cd ffmpeg-8.1.2
   ./configure --prefix="$build_dir/media" --disable-gpl --disable-nonfree \
     --disable-autodetect --disable-asm --disable-everything --disable-doc --disable-debug \
-    --disable-network --disable-ffplay --enable-ffmpeg --enable-ffprobe --enable-libmp3lame \
+    --disable-network --disable-ffplay --enable-ffmpeg --enable-ffprobe --enable-libmp3lame --enable-zlib \
     --enable-protocol=file,pipe \
-    --enable-demuxer=wav,aiff,mp3,concat,ffmetadata,mov,image2,png_pipe,jpeg_pipe \
-    --enable-muxer=wav,pcm_s16le,mp3,ipod,mp4 \
-    --enable-decoder=pcm_s16le,pcm_s16be,pcm_f32le,pcm_s24le,pcm_s32le,mp3,aac,png,mjpeg \
-    --enable-encoder=pcm_s16le,libmp3lame,aac,mjpeg --enable-parser=mpegaudio,aac,png,mjpeg \
+    --enable-demuxer=wav,aiff,mp3,flac,concat,ffmetadata,mov,image2,png_pipe,jpeg_pipe \
+    --enable-muxer=wav,pcm_s16le,mp3,flac,ipod,mp4 \
+    --enable-decoder=pcm_s16le,pcm_s16be,pcm_f32le,pcm_s24le,pcm_s32le,mp3,aac,flac,png,mjpeg \
+    --enable-encoder=pcm_s16le,libmp3lame,aac,flac,mjpeg --enable-parser=mpegaudio,aac,flac,png,mjpeg \
     --enable-filter=aresample,aformat,anull,format,null,loudnorm,scale \
     --enable-swscale --enable-swresample \
     --extra-cflags="-I$build_dir/lame-prefix/include" \

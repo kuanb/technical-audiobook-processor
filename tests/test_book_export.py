@@ -6,6 +6,7 @@ import struct
 import subprocess
 import zipfile
 import zlib
+from pathlib import Path
 from urllib.parse import quote
 
 import pytest
@@ -15,6 +16,7 @@ from audiobook.config import AppConfig
 from audiobook.domain.models import FigureBlock, ParagraphBlock
 from audiobook.orchestration import ApplicationService
 from audiobook.orchestration.book import export_book
+from audiobook.packaging.audio import AudioPackagingError
 from audiobook.packaging.m4b import audiobook_filename
 from audiobook.providers.registry import ProviderConfig
 from audiobook.web import create_app
@@ -198,3 +200,83 @@ def test_partial_selection_requires_opt_in_and_missing_clip_stops_export(rendere
     with pytest.raises(ValueError, match="Missing retained WAV clip"):
         export_book(**args, allow_partial=True)
     assert sorted((directory / "exports" / "books").iterdir()) == [partial.audio_path.parent]
+
+
+def test_completed_book_can_be_converted_without_the_speech_clips(rendered_book, monkeypatch):
+    service, publication, first, second = rendered_book
+    directory = service.publication_directory(publication.id)
+    book = export_book(
+        store=service.store,
+        publication=publication,
+        directory=directory,
+        render_ids=[first, second],
+        allow_partial=False,
+    )
+    # A completed export must work after the underlying speech cache is gone.
+    for path in (directory / "sections").glob("*/chunks/*.wav"):
+        path.unlink()
+    original = book.audio_path.read_bytes()
+    jobs = service.store.list_jobs()
+    base = f"/desktop/books/{publication.id}/{book.audio_path.parent.name}/formats"
+    exports = f"/?publication_id={publication.id}&step=export"
+    expected = {"mp3": "mp3", "m4a": "aac", "flac": "flac", "wav": "pcm_s16le"}
+    with TestClient(
+        create_app(service, desktop_token="test-token", keychain=directory / "unused"),
+        base_url="http://127.0.0.1:8765",
+    ) as client:
+        assert client.get(f"{base}/mp3").status_code == 403
+        client.get("/desktop/session?token=test-token")
+        assert "Recommended for Google Play Books" in client.get(exports).text
+        assert client.get(f"{base}/mp3").status_code == 404
+        assert client.post(f"{base}/m4p").status_code == 422
+        for key, codec in expected.items():
+            route = f"{base}/{key}"
+            result = client.post(route, headers={"Accept": "application/json"})
+            assert result.is_success and result.json()["download_url"] == route
+            converted = next((book.audio_path.parent / "formats").glob(f"*.{key}"))
+            download = client.get(route)
+            assert download.is_success and download.content == converted.read_bytes()
+            assert quote(f"Technical fixture.{key}") in download.headers["content-disposition"]
+            assert f"Download {key.upper()}" in client.get(exports).text
+            report = json.loads(
+                subprocess.check_output(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "a:0",
+                        "-show_streams",
+                        "-show_chapters",
+                        "-of",
+                        "json",
+                        str(converted),
+                    ]
+                )
+            )
+            (audio,) = report["streams"]
+            assert audio["codec_name"] == codec
+            assert audio["sample_rate"] == "44100"
+            assert audio["channels"] == 1
+            if key == "mp3":
+                assert int(audio["bit_rate"]) >= 128_000
+            if key in {"wav", "flac"}:
+                assert str(audio.get("bits_per_raw_sample") or audio["bits_per_sample"]) == "16"
+            if key == "m4a":
+                assert [chapter["tags"]["title"] for chapter in report["chapters"]] == [
+                    "One; rate = 4%",
+                    "Two #2",
+                ]
+
+        def failed_conversion(_source: Path, _path: Path, _format: str):
+            raise AudioPackagingError("Pretend FFmpeg is unavailable")
+
+        monkeypatch.setattr("audiobook.web.desktop_routes.convert_audiobook", failed_conversion)
+        assert client.post(f"{base}/mp3", headers={"Accept": "application/json"}).is_success
+        next((book.audio_path.parent / "formats").glob("*.wav")).unlink()
+        failed = client.post(f"{base}/wav", headers={"Accept": "application/json"})
+        assert failed.status_code == 400
+        assert client.get(failed.json()["diagnostic_url"]).is_success
+        assert client.get(f"{base}/wav").status_code == 404
+    assert book.audio_path.read_bytes() == original
+    assert service.store.list_jobs() == jobs

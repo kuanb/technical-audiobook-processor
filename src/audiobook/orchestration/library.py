@@ -14,6 +14,8 @@ from audiobook.orchestration.service import ApplicationService
 from audiobook.orchestration.speech import SectionBusy, section_render_lock
 from audiobook.orchestration.spending import MICROS_PER_USD
 from audiobook.orchestration.store import StateStore
+from audiobook.packaging.audio import AudioPackagingError
+from audiobook.packaging.formats import FORMATS, delivery_path, delivery_ready
 from audiobook.providers.google_tts import DEFAULT_VOICE
 
 
@@ -159,7 +161,10 @@ def book_exports(directory: Path, store: StateStore) -> list[dict]:
     for file in (directory / "exports" / "books").glob("*/chapters.json"):
         try:
             manifest = json.loads(file.read_text())
-            book_audio_path(file.parent, manifest)
+            audio = book_audio_path(file.parent, manifest)
+            converted = []
+            with suppress(AudioPackagingError, OSError):
+                converted = [key for key in FORMATS if delivery_ready(delivery_path(audio, key))]
             last = manifest["chapters"][-1]
             exports.append(
                 {
@@ -171,6 +176,7 @@ def book_exports(directory: Path, store: StateStore) -> list[dict]:
                     "seconds": last["end_ms"] // 1_000,
                     "modified": file.stat().st_mtime,
                     "voices": _book_voices(manifest, store),
+                    "converted_formats": converted,
                 }
             )
         except (AttributeError, OSError, ValueError, KeyError, IndexError, TypeError):

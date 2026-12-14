@@ -42,8 +42,15 @@ from audiobook.orchestration.library import (
     narrated_sections,
     render_book,
 )
-from audiobook.orchestration.service import ApplicationService
+from audiobook.orchestration.service import ApplicationService, _file_lock
 from audiobook.orchestration.spending import MICROS_PER_USD, SpeechBudget
+from audiobook.packaging.formats import (
+    FORMATS,
+    AudioFormat,
+    convert_audiobook,
+    delivery_path,
+    delivery_ready,
+)
 from audiobook.packaging.m4b import audiobook_filename
 from audiobook.providers.google_tts import DEFAULT_VOICE
 from audiobook.providers.openai_draft import OpenAIDraftProvider
@@ -160,7 +167,10 @@ def book_workflow(
         latest_book_export=latest,
         audio_comparison=comparison,
     )
-    if step == "export" or not ready:
+    if step == "export":
+        workflow["export_formats"] = FORMATS
+        return workflow
+    if not ready:
         return workflow
 
     cap = settings.preferences().workspace_budget_usd
@@ -748,33 +758,85 @@ def desktop_routes(
             return render_error(exc, voice, run_limit, **location)
         return redirect("/", **location)
 
-    @router.get("/books/{publication_id}/{book_id}/{filename}")
-    def book_file(publication_id: str, book_id: str, filename: str, download: bool = False):
+    def book_directory(publication_id: str, book_id: str) -> tuple[Publication, Path]:
         publication = publication_for(publication_id)
         root = (service.publication_directory(publication.id) / "exports" / "books").resolve()
         directory = (root / book_id).resolve()
+        if not BOOK_ID.fullmatch(book_id) or directory.parent != root or directory.name != book_id:
+            raise HTTPException(status_code=404, detail="Export not found")
+        return publication, directory
+
+    def completed_book_audio(directory: Path, publication: Publication) -> tuple[Path, str]:
+        manifest_path = (directory / "chapters.json").resolve()
+        try:
+            if manifest_path.parent != directory:
+                raise ValueError("Invalid manifest path")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            path = book_audio_path(directory, manifest)
+            title = clean_source_title(manifest.get("title", "")) or publication.metadata.title
+        except (AttributeError, OSError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="Export not found") from exc
+        return path, title
+
+    @router.post("/books/{publication_id}/{book_id}/formats/{output_format}")
+    def create_delivery_format(
+        request: Request, publication_id: str, book_id: str, output_format: AudioFormat
+    ):
+        publication, directory = book_directory(publication_id, book_id)
+        audio, _ = completed_book_audio(directory, publication)
+        json_response = request.headers.get("accept") == "application/json"
+        spec = FORMATS[output_format]
+        try:
+            path = delivery_path(audio, output_format)
+            with _file_lock(path.with_suffix(f".{output_format}.lock")):
+                if not delivery_ready(path):
+                    convert_audiobook(audio, path, output_format)
+        except (OSError, RuntimeError, ValueError) as exc:
+            diagnostic = service.store.record_diagnostic(f"Convert audiobook to {spec.label}", exc)
+            error = f"Could not convert the audiobook to {spec.label}."
+            if json_response:
+                return JSONResponse(
+                    {"error": error, "diagnostic_url": f"/desktop/diagnostics/{diagnostic}"},
+                    status_code=400,
+                )
+            return redirect(
+                "/",
+                publication_id=publication.id,
+                step="export",
+                error=error,
+                diagnostic_id=diagnostic,
+            )
+        if json_response:
+            return JSONResponse({"download_url": request.url.path})
+        return redirect("/", publication_id=publication.id, step="export")
+
+    @router.get("/books/{publication_id}/{book_id}/formats/{output_format}")
+    def download_delivery_format(publication_id: str, book_id: str, output_format: AudioFormat):
+        publication, directory = book_directory(publication_id, book_id)
+        audio, title = completed_book_audio(directory, publication)
+        try:
+            path = delivery_path(audio, output_format)
+            if not delivery_ready(path):
+                raise ValueError("The converted file is unavailable")
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="Export not found") from exc
+        filename = Path(audiobook_filename(title)).with_suffix(f".{output_format}").name
+        return FileResponse(path, media_type=FORMATS[output_format].media_type, filename=filename)
+
+    @router.get("/books/{publication_id}/{book_id}/{filename}")
+    def book_file(publication_id: str, book_id: str, filename: str, download: bool = False):
+        publication, directory = book_directory(publication_id, book_id)
         audio = filename.endswith(".m4b")
-        if (
-            not BOOK_ID.fullmatch(book_id)
-            or directory.parent != root
-            or (not audio and filename not in MEDIA_TYPES)
-        ):
+        if not audio and filename not in MEDIA_TYPES:
             raise HTTPException(status_code=404, detail="Export not found")
         if audio:
-            manifest_path = (directory / "chapters.json").resolve()
-            try:
-                if manifest_path.parent != directory:
-                    raise ValueError("Invalid manifest path")
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                path = book_audio_path(directory, manifest)
-                if filename not in {"audiobook.m4b", path.name}:
-                    raise ValueError("Invalid audiobook name")
-                title = clean_source_title(manifest.get("title", "")) or publication.metadata.title
-                download_name = audiobook_filename(title)
-            except (AttributeError, OSError, TypeError, ValueError) as exc:
-                raise HTTPException(status_code=404, detail="Export not found") from exc
+            path, title = completed_book_audio(directory, publication)
+            if filename not in {"audiobook.m4b", path.name}:
+                raise HTTPException(status_code=404, detail="Export not found")
             return FileResponse(
-                path, media_type="audio/mp4", filename=download_name if download else None
+                path,
+                media_type="audio/mp4",
+                filename=audiobook_filename(title) if download else None,
             )
         path = (directory / filename).resolve()
         if path.parent != directory or not path.is_file():

@@ -3,14 +3,13 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 import unicodedata
 import wave
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from audiobook.packaging.audio import AudioPackagingError
+from audiobook.packaging.audio import AudioPackagingError, run_media_tool
 
 SAMPLE_RATE = 24_000
 FRAME_BYTES = 2
@@ -47,16 +46,6 @@ def audiobook_filename(title: str) -> str:
     return f"{name or 'Untitled Audiobook'}.m4b"
 
 
-def _run(command: list[str], *, timeout: int = 300) -> bytes:
-    try:
-        return subprocess.run(command, capture_output=True, check=True, timeout=timeout).stdout
-    except subprocess.CalledProcessError as exc:
-        detail = exc.stderr.decode("utf-8", errors="replace").strip()
-        raise AudioPackagingError(f"{command[0]} failed: {detail}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise AudioPackagingError(f"{command[0]} timed out") from exc
-
-
 def _read_clip(path: Path) -> bytes:
     try:
         with wave.open(str(path), "rb") as audio:
@@ -74,7 +63,7 @@ def _read_clip(path: Path) -> bytes:
     except (OSError, EOFError, wave.Error) as exc:
         raise AudioPackagingError(f"Missing or invalid WAV clip: {path.name}") from exc
 
-    converted = _run(
+    converted = run_media_tool(
         [
             "ffmpeg",
             "-v",
@@ -159,7 +148,7 @@ def _verify_audiobook(
     path: Path, timeline: tuple[ChapterTiming, ...], has_cover: bool, tags: dict[str, str]
 ) -> None:
     report = json.loads(
-        _run(
+        run_media_tool(
             [
                 "ffprobe",
                 "-v",
@@ -265,7 +254,7 @@ def assemble_m4b(
                 str(encoded),
             ]
         )
-        _run(command)
+        run_media_tool(command)
         _verify_audiobook(encoded, timeline, cover is not None, tags)
         encoded.replace(output)
     return timeline

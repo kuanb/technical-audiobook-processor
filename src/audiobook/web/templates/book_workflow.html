@@ -91,6 +91,26 @@
               <a class="button primary" href="{{ base }}/audiobook.m4b?download=true">Download M4B</a>
               <a class="button secondary" href="{{ base }}/reference-guide.html">Chapter guide</a>
             </div>
+            <details class="book-formats"{% if loop.first %} open{% endif %}>
+              <summary>More download formats</summary>
+              <p class="hint">Convert this recording on your Mac using the audio already generated.</p>
+              <ul>
+                {% for key, format in export_formats.items() %}
+                  {% set format_url = base ~ '/formats/' ~ key %}
+                  <li class="book-format">
+                    <div><strong>{{ format.label }}</strong><small class="hint">{{ format.description }}</small></div>
+                    {% if key in export.converted_formats %}
+                      <a class="button secondary" href="{{ format_url }}">Download {{ format.label }}</a>
+                    {% else %}
+                      <form method="post" action="{{ format_url }}" data-convert-audio="{{ format.label }}">
+                        <button class="button secondary" type="submit">Convert to {{ format.label }}</button>
+                      </form>
+                      <small class="hint conversion-status" role="status"></small>
+                    {% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </details>
           </article>
         {% endfor %}
       </div>
