@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from contextlib import suppress
 from datetime import date
+from math import ceil
 from pathlib import Path
 from shutil import copyfile, rmtree
 from tempfile import TemporaryDirectory
@@ -24,6 +26,14 @@ from audiobook.providers.contracts import DraftProvider
 if TYPE_CHECKING:
     from audiobook.orchestration.service import ApplicationService
 
+READING_WORDS_PER_MINUTE = 150
+TECHNICAL_ITEMS = {
+    "figure": ("figure or plot", "figures and plots"),
+    "table": ("table", "tables"),
+    "equation": ("equation", "equations"),
+    "pseudocode": ("algorithm", "algorithms"),
+}
+
 
 def collection_project(workspace: Path, publication_id: str) -> dict | None:
     for path in (workspace / "intake").glob("*/project.json"):
@@ -40,7 +50,9 @@ def collection_project(workspace: Path, publication_id: str) -> dict | None:
     return None
 
 
-def collection_chapters(service: ApplicationService, publication: Publication) -> list[dict]:
+def collection_chapters(
+    service: ApplicationService, publication: Publication, *, with_statistics: bool = False
+) -> list[dict]:
     rows = service.store.collection_sources(publication.id)
     added = [
         Section.model_validate_json(row["section_json"]) for row in rows if row["section_json"]
@@ -53,10 +65,45 @@ def collection_chapters(service: ApplicationService, publication: Publication) -
             "id": item.id,
             "title": titles.get(item.id) or clean_source_title(item.title) or "Untitled chapter",
             "included": item.id in active,
+            **(
+                _source_statistics(
+                    service, publication.id, active.get(item.id, item), item.id in active
+                )
+                if with_statistics
+                else {}
+            ),
         }
         for item in retained
         if not is_presenter_bookend(item)
     ]
+
+
+def _source_statistics(
+    service: ApplicationService, publication_id: str, section: Section, included: bool
+) -> dict:
+    if not included and (projection := service.pdf_projection(publication_id, section.id)):
+        section = projection.section_with_tables(section)
+    manuscript = service.load_manuscript(publication_id, section.id)
+    words = (
+        sum(
+            len(entry.text.split())
+            for entry in manuscript.entries
+            if entry.entry_type != "presenter_prose"
+        )
+        if manuscript is not None
+        else None
+    )
+    counts = Counter(block.kind for block in section.blocks if block.kind in TECHNICAL_ITEMS)
+    return {
+        "words": words,
+        "minutes": ceil(words / READING_WORDS_PER_MINUTE) if words else 0,
+        "technical_count": counts.total(),
+        "technical_breakdown": ", ".join(
+            f"{counts[kind]} {labels[counts[kind] != 1]}"
+            for kind, labels in TECHNICAL_ITEMS.items()
+            if counts[kind]
+        ),
+    }
 
 
 def _ensure_idle(service: ApplicationService, publication_id: str) -> None:

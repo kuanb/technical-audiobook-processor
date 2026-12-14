@@ -6,9 +6,12 @@ import json
 import shutil
 import wave
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from urllib.parse import quote
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -76,6 +79,48 @@ def _sign_in(client):
     assert response.status_code == 200
     assert "HttpOnly" in response.history[0].headers["set-cookie"]
     assert "SameSite=strict" in response.history[0].headers["set-cookie"]
+
+
+def test_create_book_reports_progress_until_the_manuscript_is_ready(desktop, monkeypatch):
+    from audiobook.orchestration import intake
+
+    client, service, _ = desktop
+    _sign_in(client)
+    entered, resume = Event(), Event()
+    read_source = intake._source
+
+    def slow_source(*args):
+        entered.set()
+        assert resume.wait(10)
+        return read_source(*args)
+
+    monkeypatch.setattr(intake, "_source", slow_source)
+    creation_id = uuid4()
+    url = f"/desktop/new?creation_id={creation_id}"
+    progress = f"/desktop/new/progress/{creation_id}"
+    data = {"title": "Reading progress", "kind": "collection"}
+    files = {"sources": ("sample.txt", b"The first manuscript passage.", "text/plain")}
+    with ThreadPoolExecutor() as pool:
+        creation = pool.submit(client.post, url, data=data, files=files)
+        try:
+            assert entered.wait(10)
+            assert client.get(progress).json() == {"stage": "Reading source 1 of 1 · sample.txt"}
+            assert client.get("/desktop/new").is_success
+            assert client.post(url, data=data, files=files).status_code == 409
+        finally:
+            resume.set()
+        result = creation.result(timeout=10)
+
+    assert result.is_success
+    assert "The first manuscript passage." in client.get(result.json()["location"]).text
+    assert client.get(progress).json() == {"stage": None}
+    assert len(service.list_publications()) == 1
+
+    rejected = client.post(url, data={**data, "title": ""}, files=files)
+    assert rejected.status_code == 400
+    assert rejected.json()["error"] == "Give the book a title."
+    assert client.get(rejected.json()["diagnostic_url"]).is_success
+    assert client.get(progress).json() == {"stage": None}
 
 
 def test_desktop_settings_require_a_local_session_and_never_echo_keys(desktop):

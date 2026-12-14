@@ -8,11 +8,13 @@ from contextlib import suppress
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Literal
 from urllib.parse import urlencode
+from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from audiobook import __version__
@@ -22,6 +24,7 @@ from audiobook.domain.titles import clean_source_title
 from audiobook.orchestration.audio_status import audio_status
 from audiobook.orchestration.book import book_audio_path
 from audiobook.orchestration.collections import (
+    READING_WORDS_PER_MINUTE,
     add_sources,
     collection_chapters,
     collection_project,
@@ -203,6 +206,8 @@ def desktop_routes(
     service: ApplicationService, settings: DesktopSettings, templates: Jinja2Templates
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", include_in_schema=False)
+    creations: dict[UUID, str] = {}
+    creation_lock = Lock()
 
     def page(request: Request, view: str, **context):
         return templates.TemplateResponse(
@@ -311,6 +316,12 @@ def desktop_routes(
     def new_book(request: Request, error: str = ""):
         return page(request, "new", error=error)
 
+    @router.get("/new/progress/{creation_id}")
+    def creation_progress(creation_id: UUID):
+        with creation_lock:
+            stage = creations.get(creation_id)
+        return JSONResponse({"stage": stage}, headers={"Cache-Control": "no-store"})
+
     @router.get("/queue")
     def queue(request: Request, error: str = ""):
         return page(
@@ -388,7 +399,8 @@ def desktop_routes(
             publication=publication,
             error=error,
             saved=saved,
-            sources=collection_chapters(service, publication),
+            sources=collection_chapters(service, publication, with_statistics=True),
+            reading_pace=READING_WORDS_PER_MINUTE,
             summary_edition=project.get("summary_id") == publication.id,
         )
 
@@ -522,6 +534,7 @@ def desktop_routes(
     def add_book(
         request: Request,
         sources: list[UploadFile] = File(...),
+        creation_id: UUID | None = None,
         kind: str = Form("collection"),
         title: str = Form(""),
         author: str = Form(""),
@@ -532,6 +545,19 @@ def desktop_routes(
         max_draft_cost: float = Form(0),
     ):
         edition = edition or ("summary" if cloud_draft else "original")
+
+        def progress(stage: str) -> None:
+            if creation_id is not None:
+                with creation_lock:
+                    creations[creation_id] = stage
+
+        if creation_id is not None:
+            with creation_lock:
+                if creation_id in creations:
+                    return JSONResponse(
+                        {"error": "This book is already being created."}, status_code=409
+                    )
+                creations[creation_id] = "Checking book settings…"
         try:
             if len(brief) > 10_000 or len(title) > 250 or len(author) > 250:
                 raise ValueError("Shorten the title, author, or listening brief.")
@@ -548,6 +574,7 @@ def desktop_routes(
                     raise ValueError(
                         "Set a positive draft limit within your workspace budget in Settings."
                     )
+                progress("Checking access to the OpenAI key in Mac Keychain…")
                 key = settings.get_key("openai")
                 if not key:
                     raise ValueError("Add your OpenAI key in Settings first.")
@@ -556,6 +583,7 @@ def desktop_routes(
                 if service.config.workspace_budget_usd is not None:
                     cap = min(cap, service.config.workspace_budget_usd)
                 budget = SpeechBudget(service.store, cap)
+            progress("Saving source files…")
             imports = service.config.workspace / "imports"
             imports.mkdir(exist_ok=True)
             with TemporaryDirectory(dir=imports) as incoming:
@@ -575,9 +603,15 @@ def desktop_routes(
                     choose_learning_order=learning_order == "suggested",
                     budget=budget,
                     max_draft_cost=max_draft_cost,
+                    progress=progress,
                 )
         except Exception as exc:
             diagnostic_id = service.store.record_diagnostic("Create book", exc)
+            if creation_id is not None:
+                return JSONResponse(
+                    {"error": str(exc), "diagnostic_url": f"/desktop/diagnostics/{diagnostic_id}"},
+                    status_code=400,
+                )
             return page(
                 request,
                 "new",
@@ -591,7 +625,14 @@ def desktop_routes(
                 learning_order=learning_order,
                 max_draft_cost=max_draft_cost,
             )
-        return redirect("/", publication_id=publication.id)
+        finally:
+            if creation_id is not None:
+                with creation_lock:
+                    creations.pop(creation_id, None)
+        response = redirect("/", publication_id=publication.id)
+        if creation_id is not None:
+            return JSONResponse({"location": response.headers["location"]})
+        return response
 
     @router.get("/sections/{publication_id}/{section_id}/render")
     def section_audio(

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import shutil
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
@@ -13,7 +14,7 @@ from typing import Literal
 from uuid import uuid4
 
 from audiobook.domain.models import ParagraphBlock, Publication
-from audiobook.domain.titles import pdf_reading_title
+from audiobook.domain.titles import clean_source_title, pdf_reading_title
 from audiobook.ingestion import ingest
 from audiobook.ingestion.pdf_ocr import recognize_pdf_pages
 from audiobook.orchestration.learning import draft_learning_module
@@ -35,7 +36,13 @@ Edition = Literal["original", "summary", "both", "learning"]
 SUMMARY_SUFFIX = " — OpenAI summary"
 
 
-def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str, tuple[ReadingPart, ...]]:
+def _ignore_progress(_message: str) -> None:
+    pass
+
+
+def _pdf_parts(
+    path: Path, ocr_helper: Path | None, progress: Callable[[str], None] = _ignore_progress
+) -> tuple[str, tuple[ReadingPart, ...]]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -48,6 +55,8 @@ def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str, tuple[ReadingP
     page_text = {number: page.extract_text().strip() for number, page in enumerate(reader.pages, 1)}
     missing = [number for number, text in page_text.items() if not text]
     if missing and ocr_helper is not None:
+        pages = "page" if len(missing) == 1 else "pages"
+        progress(f"Recognizing text on {len(missing)} scanned {pages} in {path.name}…")
         page_text.update(recognize_pdf_pages(ocr_helper, path, missing))
     parts = []
     for number, text in page_text.items():
@@ -67,7 +76,9 @@ def _pdf_parts(path: Path, ocr_helper: Path | None) -> tuple[str, tuple[ReadingP
     return pdf_reading_title(metadata, page_text[1], path.stem), tuple(parts)
 
 
-def _source(path: Path, ocr_helper: Path | None) -> tuple[str, str, tuple[ReadingPart, ...]]:
+def _source(
+    path: Path, ocr_helper: Path | None, progress: Callable[[str], None] = _ignore_progress
+) -> tuple[str, str, tuple[ReadingPart, ...]]:
     suffix = path.suffix.lower()
     title = path.stem.replace("_", " ")
     author = "Source author not supplied"
@@ -85,7 +96,7 @@ def _source(path: Path, ocr_helper: Path | None) -> tuple[str, str, tuple[Readin
         title = publication.metadata.title
         author = ", ".join(publication.metadata.authors) or author
     elif suffix == ".pdf":
-        title, parts = _pdf_parts(path, ocr_helper)
+        title, parts = _pdf_parts(path, ocr_helper, progress)
     elif suffix in {".txt", ".md"}:
         text = path.read_text(encoding="utf-8-sig").strip()
         paragraphs = tuple(p.strip() for p in re.split(r"\n\s*\n", text) if p.strip())
@@ -117,11 +128,16 @@ def _retain_inputs(directory: Path, sources: tuple[Path, ...]) -> tuple[Path, ..
 
 
 def _readings(
-    directory: Path, originals: tuple[Path, ...], author: str, ocr_helper: Path | None
+    directory: Path,
+    originals: tuple[Path, ...],
+    author: str,
+    ocr_helper: Path | None,
+    progress: Callable[[str], None] = _ignore_progress,
 ) -> tuple[Reading, ...]:
     readings = []
     for index, path in enumerate(originals, start=1):
-        label, source_author, parts = _source(path, ocr_helper)
+        progress(f"Reading source {index} of {len(originals)} · {path.name}")
+        label, source_author, parts = _source(path, ocr_helper, progress)
         with path.open("rb") as handle:
             digest = hashlib.file_digest(handle, "sha256").hexdigest()
         readings.append(
@@ -210,6 +226,7 @@ def create_project(
     choose_learning_order: bool = True,
     budget: SpeechBudget | None = None,
     max_draft_cost: float = 0,
+    progress: Callable[[str], None] = _ignore_progress,
 ) -> Publication:
     if kind not in {"paper", "book", "collection"}:
         raise ValueError("Choose a paper, book, or collection.")
@@ -238,10 +255,11 @@ def create_project(
         raise ValueError("Give the book a title.")
 
     if edition == "original" and structured:
+        progress(f"Reading {sources[0].name}…")
         original = service.import_publication(
             sources[0], visual_reference=sources[1] if len(sources) == 2 else None
         )
-        _prepare_edition(service, original)
+        _prepare_edition(service, original, progress)
         return original
 
     directory = service.config.workspace / "intake" / uuid4().hex
@@ -252,6 +270,7 @@ def create_project(
         originals[:1] if structured else originals,
         "" if edition == "learning" else author,
         service.config.pdf_ocr_helper,
+        progress,
     )
     title = title or readings[0].title
     manifest = AnthologyManifest(
@@ -265,6 +284,7 @@ def create_project(
     summary_manifest = None
     learning_order = None
     if edition == "learning" and learning_provider is not None and budget is not None:
+        progress("Preparing excerpts and drafting presenter passages with OpenAI…")
         manifest = draft_learning_module(
             manifest,
             brief,
@@ -277,6 +297,7 @@ def create_project(
         source_ids = {reading.id for reading in readings}
         learning_order = [reading.id for reading in manifest.readings if reading.id in source_ids]
     if edition in {"summary", "both"} and draft_provider is not None and budget is not None:
+        progress("Drafting summaries with OpenAI…")
         draft_readings = _summaries(
             readings, brief, draft_provider, budget, max_draft_cost, source_dir=directory
         )
@@ -287,6 +308,7 @@ def create_project(
     elif not structured:
         _write_atomic(directory / "manifest.json", manifest.model_dump_json(indent=2))
 
+    progress("Indexing the book…")
     visual = (
         originals[-1]
         if (structured or len(originals) == 1) and originals[-1].suffix.lower() == ".pdf"
@@ -332,12 +354,20 @@ def create_project(
     )
     for publication in (original, summary):
         if publication is not None:
-            _prepare_edition(service, publication)
+            _prepare_edition(service, publication, progress)
     return first
 
 
-def _prepare_edition(service: ApplicationService, publication: Publication) -> None:
-    for section in narrated_sections(publication):
+def _prepare_edition(
+    service: ApplicationService,
+    publication: Publication,
+    progress: Callable[[str], None] = _ignore_progress,
+) -> None:
+    sections = narrated_sections(publication)
+    for index, section in enumerate(sections, 1):
+        progress(
+            f"Preparing chapter {index} of {len(sections)} · {clean_source_title(section.title)}"
+        )
         if service.load_manuscript(publication.id, section.id) is None:
             service.prepare(publication.id, section.id)
 

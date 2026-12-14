@@ -114,7 +114,16 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         )
         window.title = "Audiobook Studio"
         window.minSize = NSSize(width: 760, height: 540)
-        window.contentView = web
+        let content = NSView()
+        window.contentView = content
+        web.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            web.topAnchor.constraint(equalTo: content.topAnchor),
+            web.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

@@ -10,6 +10,73 @@ for (const form of document.querySelectorAll("form[data-busy]")) {
   });
 }
 
+const createBookForm = document.querySelector("[data-create-book]");
+if (createBookForm && typeof crypto.randomUUID === "function") {
+  const status = document.querySelector("[data-creation-status]");
+  const stage = status.querySelector("[data-creation-stage]");
+  const error = document.querySelector("[data-creation-error]");
+  const message = error.querySelector("[data-creation-error-message]");
+  const diagnostic = error.querySelector("[data-creation-diagnostic]");
+  const button = createBookForm.querySelector("button[type=submit]");
+
+  createBookForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+
+    const id = crypto.randomUUID();
+    const url = new URL(createBookForm.action);
+    url.searchParams.set("creation_id", id);
+    const files = new FormData(createBookForm);
+    button.disabled = true;
+    button.textContent = "Creating book…";
+    createBookForm.setAttribute("aria-busy", "true");
+    error.hidden = true;
+    status.hidden = false;
+    stage.textContent = "Uploading source files…";
+
+    let polling = true;
+    let timer;
+    async function pollProgress() {
+      try {
+        const response = await fetch(`/desktop/new/progress/${id}`);
+        if (response.ok) {
+          const { stage: current } = await response.json();
+          if (polling && current && stage.textContent !== current) stage.textContent = current;
+        }
+      } catch {
+        // The creation request will report its result independently.
+      }
+      if (polling) timer = setTimeout(pollProgress, 650);
+    }
+    timer = setTimeout(pollProgress, 250);
+
+    try {
+      const response = await fetch(url, { method: "POST", body: files });
+      const result = await response.json();
+      if (response.ok && result.location) {
+        stage.textContent = "Opening your manuscript…";
+        window.location.assign(result.location);
+        return;
+      }
+      message.textContent = result.error || "Check the book details and source files, then try again.";
+      diagnostic.hidden = !result.diagnostic_url;
+      if (result.diagnostic_url) diagnostic.href = result.diagnostic_url;
+    } catch {
+      message.textContent = "Studio lost its connection while creating the book. Check the Library before trying again.";
+      diagnostic.hidden = true;
+    } finally {
+      polling = false;
+      clearTimeout(timer);
+    }
+    status.hidden = true;
+    button.disabled = false;
+    button.textContent = "Create book";
+    createBookForm.removeAttribute("aria-busy");
+    error.hidden = false;
+    error.scrollIntoView({ block: "center" });
+  });
+}
+
 function openImporter() {
   sourceInput?.click();
 }
@@ -165,7 +232,8 @@ if (!diagnosticReport && document.body.dataset.jobActive === "true") {
         .join("|");
       const hasUnsavedEdits = fields.some((field, index) => fieldValue(field) !== originalValues[index]);
       const listening = [...document.querySelectorAll("audio")].some((player) => !player.paused);
-      if (signature !== initialJobSignature && !hasUnsavedEdits && !listening) {
+      const creatingBook = createBookForm?.getAttribute("aria-busy") === "true";
+      if (signature !== initialJobSignature && !hasUnsavedEdits && !listening && !creatingBook) {
         window.location.reload();
       }
     } catch (_) {
