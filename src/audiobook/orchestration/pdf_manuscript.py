@@ -27,7 +27,7 @@ from audiobook.editorial.manuscript import replacement_entry
 from audiobook.editorial.pdf_cleanup import clean_pdf_pages
 from audiobook.editorial.pdf_issue import issue_article_pages
 from audiobook.ingestion.pdf_notes import issue_footnote_indices
-from audiobook.ingestion.pdf_tables import PDFTable, extract_pdf_tables
+from audiobook.ingestion.pdf_tables import PDFTable, extract_pdf_tables, recover_ruled_tables
 from audiobook.packaging.anthology import Reading
 
 
@@ -295,7 +295,7 @@ def _source_tables(source: Path, flat: dict[int, tuple[str, ...]]) -> tuple[PDFT
         return reader.pages[number - 1].extract_text(extraction_mode="layout")
 
     try:
-        return extract_pdf_tables(flat, page_layout)
+        return recover_ruled_tables(source, flat, extract_pdf_tables(flat, page_layout))
     except (OSError, PyPdfError, ValueError):
         # A missing or unreadable retained PDF must not make the book inaccessible.
         return ()

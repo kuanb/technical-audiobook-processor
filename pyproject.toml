@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "technical-audiobook-processor"
-version = "0.2.21"
+version = "0.2.22"
 description = "Local-first, source-faithful technical publication to audiobook pipeline"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -21,8 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 google = ["google-cloud-texttospeech>=2.38,<3"]
-pdf = ["pypdf>=5.1"]
-desktop = ["pypdf>=5.1", "pyinstaller>=6.22,<7"]
+pdf = ["pypdf>=5.1", "pdfplumber>=0.11.9,<0.12"]
+desktop = ["technical-audiobook-processor[pdf]", "pyinstaller>=6.22,<7"]
 dev = ["httpx>=0.27", "pytest>=8.3", "pytest-cov>=6", "ruff>=0.8"]
 
 [project.scripts]
