@@ -2,7 +2,15 @@
 {% from "job_cards.html" import job_card with context %}
 {% set page_title = {'settings': 'Settings', 'new': 'New book', 'queue': 'Processing Queue', 'removed': 'Recently removed', 'remove': 'Remove from Library', 'diagnostic': 'Error details', 'chapter_order': 'Reorder chapters', 'sources': 'Manage sources'}[view] %}
 {% block workspace %}
-  <header class="toolbar"><div class="breadcrumbs"><span>{{ page_title }}</span></div></header>
+  <header class="toolbar">
+    <div class="breadcrumbs"><span>{{ page_title }}</span></div>
+    {% if view == 'new' %}
+      <div class="creation-status" data-creation-status role="status" hidden>
+        <span class="creation-spinner" aria-hidden="true"></span>
+        <span><strong>Creating book</strong><small data-creation-stage></small></span>
+      </div>
+    {% endif %}
+  </header>
   <div class="desktop-content">
     <header class="view-heading">
       <h1>{{ page_title }}</h1>
@@ -40,7 +48,10 @@
       </form>
       <p class="workspace-path">Library folder <code>{{ workspace }}</code></p>
     {% elif view == 'new' %}
-      <form class="setup-form" action="/desktop/new" method="post" enctype="multipart/form-data" data-busy="Creating book…">
+      <p class="form-error" data-creation-error role="alert" hidden>
+        <span data-creation-error-message></span> <a data-creation-diagnostic hidden>Error details</a>
+      </p>
+      <form class="setup-form" action="/desktop/new" method="post" enctype="multipart/form-data" data-create-book>
         <section class="setup-card">
           <h2>Sources</h2>
           <label>Book type
@@ -98,18 +109,33 @@
           </div>
         </section>
         <div class="workflow-actions">
-          <button class="button primary">Create book</button>
+          <button class="button primary" type="submit">Create book</button>
           <span class="hint">Opens the manuscript for review.</span>
         </div>
       </form>
     {% elif view == 'sources' %}
       <h2>{{ publication.metadata.title }}</h2>
+      <p class="hint">Reading time uses {{ reading_pace }} words per minute of source narration.</p>
       {% if saved %}<p class="form-status" role="status">{{ saved }}</p>{% endif %}
       <ul class="chapter-order">
         {% for source in sources %}
           <li>
             <div class="chapter-order-row">
-              <div><strong>{{ source.title }}</strong>{% if not source.included %}<p class="hint">Removed from this edition</p>{% endif %}</div>
+              <div class="collection-source-details">
+                <strong>{{ source.title }}</strong>
+                <p class="hint source-statistics">
+                  {% if source.words is not none %}
+                    {{ '{:,}'.format(source.words) }} {{ 'word' if source.words == 1 else 'words' }}{% if source.minutes %} · About {{ source.minutes }} min{% endif %} ·
+                  {% endif %}
+                  {% if source.technical_count %}
+                    {{ source.technical_count }} technical {{ 'item' if source.technical_count == 1 else 'items' }} ({{ source.technical_breakdown }})
+                  {% else %}
+                    No technical items extracted
+                  {% endif %}
+                </p>
+                {% if source.words is none %}<p class="hint">Prepare the manuscript to see word count and reading time.</p>{% endif %}
+                {% if not source.included %}<p class="hint">Removed from this edition</p>{% endif %}
+              </div>
               <form action="/desktop/books/{{ publication.id }}/sources/{{ source.id | urlencode }}" method="post">
                 <input type="hidden" name="include" value="{{ 'false' if source.included else 'true' }}">
                 <button class="button secondary" aria-label="{{ 'Remove' if source.included else 'Restore' }} {{ source.title }}">{{ 'Remove' if source.included else 'Restore' }}</button>

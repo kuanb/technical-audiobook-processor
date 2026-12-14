@@ -110,7 +110,11 @@ def test_existing_pdf_manuscript_exposes_table_for_review_and_speech(tmp_path):
     app = create_app(service, desktop_token="test-token", keychain=tmp_path / "unused")
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         client.get("/desktop/session?token=test-token")
-        response = client.post("/import", files={"source": (pdf.name, pdf.read_bytes())})
+        response = client.post(
+            "/desktop/new",
+            data={"title": "Mill readings", "kind": "collection"},
+            files={"sources": (pdf.name, pdf.read_bytes())},
+        )
         publication_id = response.url.params["publication_id"]
         section_id = "reading-01"
 
@@ -151,6 +155,11 @@ def test_existing_pdf_manuscript_exposes_table_for_review_and_speech(tmp_path):
         assert "Cedar Engineering" not in manuscript.text
         assert manuscript_path.read_bytes() == old_json
 
+        sources = client.get(f"/desktop/books/{publication_id}/sources")
+        assert f"{len(manuscript.text.split()):,} words" in sources.text
+        assert "About 1 min" in sources.text
+        assert "1 technical item (1 table)" in sources.text
+
         plan = service.plan_synthesis(publication_id, section_id)
         spoken = " ".join(clip.request.text for clip in plan.clips)
         assert "See Table 4.2 in the source PDF." in spoken
@@ -166,3 +175,5 @@ def test_existing_pdf_manuscript_exposes_table_for_review_and_speech(tmp_path):
         rebuilt, _ = service.prepare(publication_id, section_id)
         assert "Refer to the equipment table." in rebuilt.text
         assert "See Table 4.2 in the source PDF." not in rebuilt.text
+        revised_sources = client.get(f"/desktop/books/{publication_id}/sources")
+        assert f"{len(rebuilt.text.split()):,} words" in revised_sources.text
