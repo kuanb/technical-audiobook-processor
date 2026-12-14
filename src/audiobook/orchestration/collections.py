@@ -146,7 +146,14 @@ def add_sources(
                         "Approve an OpenAI draft limit to add to this summary edition."
                     )
                 readings = list(
-                    _summaries(tuple(readings), project.get("brief", ""), provider, budget, limit)
+                    _summaries(
+                        tuple(readings),
+                        project.get("brief", ""),
+                        provider,
+                        budget,
+                        limit,
+                        source_dir=staged,
+                    )
                 )
             manifest = AnthologyManifest(
                 id="studio-book",

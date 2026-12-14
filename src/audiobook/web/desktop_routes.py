@@ -117,10 +117,16 @@ def book_workflow(
         if section:
             source = service.publication_pdf_source(publication.id, section.id)
             if source:
-                workflow["pdf_cleanup_count"] = len(
-                    service.manuscript_cleanup(publication.id, section.id)
-                )
+                projection = service.pdf_projection(publication.id, section.id)
+                workflow["pdf_cleanup_count"] = len(projection.cleanup) if projection else 0
+                workflow["pdf_article_pages"] = projection.article_pdf_pages if projection else None
                 workflow["pdf_source_ready"] = source.is_file()
+                workflow["review_issue_presenter"] = bool(
+                    workflow["pdf_article_pages"]
+                    and learning_order is not None
+                    and section.id in learning_order
+                    and not (project and project.get("learning_article_scoped"))
+                )
         return workflow
 
     book_job = next(

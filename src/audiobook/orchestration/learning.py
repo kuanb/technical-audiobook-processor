@@ -10,7 +10,7 @@ from audiobook.domain.chapters import MODULE_CLOSING_ID, MODULE_INTRODUCTION_ID
 from audiobook.domain.models import PresenterRole
 from audiobook.domain.titles import clean_source_title
 from audiobook.editorial.end_matter import end_matter_heading, trim_end_matter
-from audiobook.editorial.pdf_cleanup import clean_pdf_pages
+from audiobook.orchestration.pdf_manuscript import pdf_draft_pages
 from audiobook.orchestration.spending import SpeechBudget
 from audiobook.packaging.anthology import AnthologyManifest, Reading, ReadingPart
 from audiobook.providers.contracts import (
@@ -20,11 +20,11 @@ from audiobook.providers.contracts import (
 )
 
 
-def _sample_evidence(reading: Reading, limit: int) -> str:
+def _sample_evidence(reading: Reading, limit: int, source_dir: Path) -> str:
     pages = tuple(part.paragraphs for part in reading.parts)
     is_pdf = reading.evidence_file and Path(reading.evidence_file).suffix.lower() == ".pdf"
     if is_pdf:
-        pages = clean_pdf_pages(pages)
+        pages = pdf_draft_pages(reading, source_dir)
     else:
         parts = [
             [
@@ -78,6 +78,8 @@ def draft_learning_module(
     provider: LearningModuleProvider,
     budget: SpeechBudget,
     run_limit: float,
+    *,
+    source_dir: Path,
 ) -> AnthologyManifest:
     limit = min(6_000, 64_000 // len(manifest.readings))
     request = LearningModuleRequest(
@@ -90,7 +92,7 @@ def draft_learning_module(
                 id=reading.id,
                 title=clean_source_title(reading.title) or reading.id,
                 author=reading.author,
-                excerpt=_sample_evidence(reading, limit),
+                excerpt=_sample_evidence(reading, limit, source_dir),
             )
             for reading in manifest.readings
         ),

@@ -125,7 +125,17 @@
               </div>
               {% if publication.sections | length > 1 %}{{ chapter_picker(publication, section, 'review') }}{% endif %}
               {% if pdf_cleanup_count is defined %}
-                <p class="hint">PDF cleanup checked this chapter{% if pdf_cleanup_count %} and flagged {{ pdf_cleanup_count }} {{ 'passage' if pdf_cleanup_count == 1 else 'passages' }} for cleanup{% endif %}.{% if pdf_source_ready %} <a href="/desktop/books/{{ publication.id | urlencode }}/sections/{{ section.id | urlencode }}/source-pdf" target="_blank" rel="noopener">Open source PDF</a>{% endif %}</p>
+                <p class="hint">
+                  {% if pdf_article_pages %}
+                    Reading isolated from the journal issue on PDF {% if pdf_article_pages[0] == pdf_article_pages[1] %}page {{ pdf_article_pages[0] }}{% else %}pages {{ pdf_article_pages[0] }}–{{ pdf_article_pages[1] }}{% endif %}.
+                  {% else %}
+                    PDF cleanup checked this chapter{% if pdf_cleanup_count %} and flagged {{ pdf_cleanup_count }} {{ 'passage' if pdf_cleanup_count == 1 else 'passages' }} for cleanup{% endif %}.
+                  {% endif %}
+                  {% if pdf_source_ready %} <a href="/desktop/books/{{ publication.id | urlencode }}/sections/{{ section.id | urlencode }}/source-pdf{% if pdf_article_pages %}#page={{ pdf_article_pages[0] }}{% endif %}" target="_blank" rel="noopener">Open source PDF</a>{% endif %}
+                </p>
+                {% if review_issue_presenter %}
+                  <p class="form-status" role="status">The presenter script was drafted from the full journal issue. Review its passages, including the module introduction and closing, before recording.</p>
+                {% endif %}
               {% endif %}
               {% if section %}
                 <details class="chapter-title-editor">
