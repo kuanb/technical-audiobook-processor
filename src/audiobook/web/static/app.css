@@ -73,6 +73,14 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .chapter-order-row strong { overflow-wrap: anywhere; }
 .collection-source-details { flex: 1; min-width: 0; }
 .source-statistics { margin: 4px 0 0; }
+.collection-source-removed {
+  --removed-source-text: color-mix(in srgb, var(--muted) 96%, var(--surface));
+}
+.collection-source-removed::marker,
+.collection-source-removed .collection-source-details :is(strong, .hint) {
+  color: var(--removed-source-text);
+}
+.collection-source-removed .collection-source-details strong { font-weight: 600; }
 .chapter-order .button:disabled { opacity: .45; cursor: default; }
 .button.danger { border-color: var(--red); }
 .text-button.danger { color: color-mix(in srgb, var(--red) 75%, var(--text)); }
