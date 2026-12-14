@@ -9,6 +9,16 @@ class AudioPackagingError(RuntimeError):
     pass
 
 
+def run_media_tool(command: list[str], *, timeout: int = 300) -> bytes:
+    try:
+        return subprocess.run(command, capture_output=True, check=True, timeout=timeout).stdout
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise AudioPackagingError(f"{command[0]} failed: {detail}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise AudioPackagingError(f"{command[0]} timed out") from exc
+
+
 def assemble_mp3(
     clips: list[Path],
     output_path: Path,

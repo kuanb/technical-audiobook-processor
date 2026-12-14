@@ -81,6 +81,45 @@ function openImporter() {
   sourceInput?.click();
 }
 
+for (const form of document.querySelectorAll("[data-convert-audio]")) {
+  const button = form.querySelector("button");
+  const status = form.parentElement.querySelector(".conversion-status");
+  const format = form.dataset.convertAudio;
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    form.setAttribute("aria-busy", "true");
+    status.textContent = `Converting to ${format} on your Mac…`;
+    try {
+      const response = await fetch(form.action, {method: "POST", headers: {Accept: "application/json"}});
+      const result = await response.json();
+      if (response.ok && result.download_url) {
+        const download = document.createElement("a");
+        download.className = "button secondary";
+        download.href = result.download_url;
+        download.textContent = `Download ${format}`;
+        form.replaceWith(download);
+        status.textContent = `${format} is ready.`;
+        download.focus();
+        return;
+      }
+      status.textContent = result.error || `Could not convert the audiobook to ${format}.`;
+      if (result.diagnostic_url) {
+        const link = document.createElement("a");
+        link.href = result.diagnostic_url;
+        link.textContent = "Error details";
+        status.append(" ", link);
+      }
+    } catch {
+      status.textContent = "Studio lost its connection. Reopen Export to check if the file is ready.";
+    }
+    button.disabled = false;
+    form.removeAttribute("aria-busy");
+  });
+}
+
 dropZone?.addEventListener("click", openImporter);
 dropZone?.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") openImporter();
@@ -233,7 +272,8 @@ if (!diagnosticReport && document.body.dataset.jobActive === "true") {
       const hasUnsavedEdits = fields.some((field, index) => fieldValue(field) !== originalValues[index]);
       const listening = [...document.querySelectorAll("audio")].some((player) => !player.paused);
       const creatingBook = createBookForm?.getAttribute("aria-busy") === "true";
-      if (signature !== initialJobSignature && !hasUnsavedEdits && !listening && !creatingBook) {
+      const converting = document.querySelector('[data-convert-audio][aria-busy="true"]');
+      if (signature !== initialJobSignature && !hasUnsavedEdits && !listening && !creatingBook && !converting) {
         window.location.reload();
       }
     } catch (_) {

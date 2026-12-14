@@ -84,6 +84,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .chapter-order .button:disabled { opacity: .45; cursor: default; }
 .button.danger { border-color: var(--red); }
 .text-button.danger { color: color-mix(in srgb, var(--red) 75%, var(--text)); }
+.book-formats { margin-top: 16px; }
+.book-formats summary { cursor: pointer; font-weight: 600; }
+.book-formats ul { list-style: none; margin: 0; padding: 0; }
+.book-format {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 6px 12px; padding: 10px 0; border-top: 1px solid var(--line);
+}
+.book-format small { display: block; }
+.conversion-status { flex-basis: 100%; }
+.conversion-status:empty { display: none; }
 .edition-banner {
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 28px;
   border-bottom: 1px solid var(--line); background: var(--surface-soft);
